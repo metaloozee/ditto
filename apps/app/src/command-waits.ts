@@ -40,7 +40,9 @@ export class CommandWaits {
 	}
 
 	running(): CommandWait[] {
-		return this.#all().filter((wait) => !hasEnded(wait));
+		return this.#all().filter(
+			(wait) => !hasEnded(wait) && !this.#tasks.isCancelled(wait.bot, wait.turn),
+		);
 	}
 
 	owed(): OwedCommandEnd[] {

@@ -12,6 +12,7 @@ import {
 	MAX_TASK_DEPTH,
 	MAX_TASKS_PER_MESSAGE,
 	MAX_WORK_THREADS,
+	MAX_WORK_THREADS_ON_COMPUTER,
 	type Member,
 	type OrderingTurn,
 	waitsOnOwner,
@@ -28,6 +29,7 @@ interface BotTurn {
 	checks?: string;
 	stage: "received" | "running" | "paused" | "awaiting" | "answered";
 	asks?: string[];
+	runs?: true;
 }
 
 interface OwedAnswer {
@@ -53,6 +55,8 @@ class Workspace {
 	readonly #read: { task: string; delivery: string }[] = [];
 	readonly #owedAnswers = new Map<string, OwedAnswer>();
 	readonly #wokenBy: string[] = [];
+	readonly #computerWaits = new Set<string>();
+	readonly #watchedUntilTheirCommandEnds = new Set<string>();
 	#orders = 0;
 
 	turns(stage: BotTurn["stage"]): BotTurn[] {
@@ -137,6 +141,8 @@ class Workspace {
 			if (instruction) expect(instruction.turn).toBeTruthy();
 		}
 		if (kind === "place") this.tellAnswers(({ bot }) => bot === task.bot.id);
+		if (kind === "computer" && delivery.turn) this.#hear(id, delivery.turn);
+		if (kind === "give-back") this.giveBackComputer(task);
 		if (kind === "stop") {
 			for (const [, turns] of this.tasks.turnsOf(taskId)) {
 				for (const turn of turns) this.#turns.delete(turn);
@@ -192,25 +198,30 @@ class Workspace {
 		if (task) this.tasks.published(task.id, file);
 	}
 
-	ask(turn: BotTurn, questions = 1): void {
+	ask(turn: BotTurn, questions = 1, thenRuns = false): void {
 		turn.stage = "paused";
 		turn.asks = Array.from({ length: questions }, () => `request-${this.#orders++}`);
 		this.#waitOnOwner(turn);
+		if (thenRuns) this.runCommand(turn);
 	}
 
 	#waitOnOwner({ bot, id, asks = [] }: BotTurn): void {
 		const task = this.tasks.ofTurn(bot, id);
-		const next = asks.find((each) => !this.#owedAnswers.has(each));
+		const next = this.#openQuestion(asks);
 		if (task && next) this.tasks.waitOnOwner(task.id, id, { kind: "approval", id: next });
 	}
 
+	#openQuestion(asks: string[]): string | undefined {
+		return asks.find((each) => !this.#owedAnswers.has(each) && !this.#computerWaits.has(each));
+	}
+
 	isUnanswered({ asks = [] }: BotTurn): boolean {
-		return asks.some((each) => !this.#owedAnswers.has(each));
+		return this.#openQuestion(asks) !== undefined;
 	}
 
 	answer(turn: BotTurn, heard = true): void {
 		const { bot, id: turnId, asks = [] } = turn;
-		const id = asks.find((each) => !this.#owedAnswers.has(each));
+		const id = this.#openQuestion(asks);
 		if (!id) return;
 		this.#owedAnswers.set(id, { id, bot, turn: turnId, missed: false });
 		const task = this.tasks.ofTurn(bot, turnId);
@@ -233,7 +244,11 @@ class Workspace {
 		}
 	}
 
-	#hearAnswer({ id, turn: turnId }: OwedAnswer): void {
+	#hearAnswer({ id, turn }: OwedAnswer): void {
+		this.#hear(id, turn);
+	}
+
+	#hear(id: string, turnId: string): void {
 		const turn = this.#turns.get(turnId);
 		if (turn?.stage !== "paused" || !turn.asks?.includes(id)) return;
 		turn.asks = turn.asks.filter((each) => each !== id);
@@ -254,14 +269,75 @@ class Workspace {
 		return owed.flatMap(({ id, bot, turn }) => (this.tasks.waitsToGoOn(bot, turn) ? [] : [id]));
 	}
 
+	untoldComputerTurns(): string[] {
+		return this.turns("paused").flatMap(({ bot, id, asks = [] }) =>
+			this.tasks.ofTurn(bot, id)?.state === "running"
+				? asks.filter((each) => this.#computerWaits.has(each))
+				: [],
+		);
+	}
+
 	goOn(turn: BotTurn): void {
 		if (this.isFree(turn.bot)) turn.stage = "running";
 	}
 
+	useComputer(turn: BotTurn): boolean {
+		const { bot, id } = turn;
+		if (!this.tasks.ofTurn(bot, id)?.workThread) return true;
+		const answer = this.tasks.takeComputer(bot, id);
+		this.expectNoChange(() => expect(this.tasks.takeComputer(bot, id)).toEqual(answer));
+		if (answer === "taken") return true;
+		if (answer === "over") return false;
+		this.#computerWaits.add(answer.wait);
+		turn.stage = "paused";
+		turn.asks = [...new Set([...(turn.asks ?? []), answer.wait])];
+		return false;
+	}
+
+	runCommand(turn: BotTurn): void {
+		if (this.useComputer(turn)) turn.runs = true;
+	}
+
+	#runsCommand(bot: string): boolean {
+		return [...this.#turns.values()].some(
+			(turn) => turn.bot === bot && (turn.runs || turn.stage === "awaiting"),
+		);
+	}
+
+	giveBackComputer({ id, bot }: DelegatedTask): void {
+		const idle = this.tasks.idleOnComputer().find((each) => each.task === id);
+		if (!idle) return;
+		if (idle.isOver) {
+			for (const turn of this.#turns.values()) if (turn.bot === bot.id) delete turn.runs;
+		} else if (this.#runsCommand(bot.id)) {
+			this.#watchedUntilTheirCommandEnds.add(id);
+			return;
+		}
+		this.tasks.giveBackComputer(bot.id);
+		this.expectNoChange(() => this.tasks.giveBackComputer(bot.id));
+	}
+
+	lookAtComputer(): boolean {
+		const before = this.tasks.idleOnComputer().length;
+		for (const { task } of this.tasks.idleOnComputer()) {
+			const kept = this.tasks.get(task);
+			if (kept) this.giveBackComputer(kept);
+		}
+		return this.tasks.idleOnComputer().length < before;
+	}
+
+	endRunningCommand(at: number): boolean {
+		const turn = pick(
+			[...this.#turns.values()].filter(({ runs }) => runs),
+			at,
+		);
+		if (turn) delete turn.runs;
+		return turn !== undefined;
+	}
+
 	awaitCommand(turn: BotTurn): void {
 		const { bot, id } = turn;
-		const hasNoComputer = this.tasks.ofTurn(bot, id)?.workThread;
-		if (hasNoComputer) return;
+		if (!this.useComputer(turn)) return;
 		const wait = { id: `wait-${id}-${this.#orders++}`, bot, turn: id, job: `job-${id}` };
 		if (!this.commands.begin(wait)) return;
 		turn.stage = "awaiting";
@@ -362,6 +438,23 @@ class Workspace {
 		return !this.#received.has(result.delivery) || this.#turns.has(result.delivery);
 	}
 
+	#expectComputerRulesHold(threads: DelegatedTask[]): void {
+		const onIt = this.tasks.onComputer();
+		expect(onIt.length).toBeLessThanOrEqual(MAX_WORK_THREADS_ON_COMPUTER);
+		const waiting = threads.filter(({ waitsFor }) => waitsFor?.kind === "computer");
+		if (waiting.length) expect(onIt).toHaveLength(MAX_WORK_THREADS_ON_COMPUTER);
+		for (const { id } of waiting) expect(onIt).not.toContain(id);
+		for (const { id, bot, state, waitsFor } of threads) {
+			const goesOn = state === "running" || waitsOnOwner(waitsFor) || waitsFor?.kind === "place";
+			if (goesOn && this.#runsCommand(bot.id)) expect(onIt).toContain(id);
+		}
+		const due = this.tasks.deliveries().filter(({ kind }) => kind === "give-back");
+		for (const { task } of this.tasks.idleOnComputer()) {
+			const isLookedAt = this.#watchedUntilTheirCommandEnds.has(task);
+			expect(isLookedAt || due.some((each) => each.task === task)).toBe(true);
+		}
+	}
+
 	expectRulesHold(before: Map<string, DelegatedTask>): void {
 		const all = this.all();
 		for (const { bot, turn } of this.commands.running()) {
@@ -400,16 +493,18 @@ class Workspace {
 		}
 		expect(new Set(this.#wokenBy).size).toBe(this.#wokenBy.length);
 		for (const { bot, id } of [...this.turns("answered"), ...this.turns("running")]) {
-			expect(this.tasks.ofTurn(bot, id)?.waitsFor?.kind).not.toBe("place");
+			expect(["place", "computer"]).not.toContain(this.tasks.ofTurn(bot, id)?.waitsFor?.kind);
 		}
 		const threads = all.filter(({ workThread }) => workThread);
 		const holding = threads.filter(
 			({ state, waitsFor }) =>
-				["pending", "assigned", "running"].includes(state) || waitsFor?.kind === "return",
+				["pending", "assigned", "running"].includes(state) ||
+				["return", "computer"].includes(waitsFor?.kind ?? ""),
 		);
 		expect(holding.length).toBeLessThanOrEqual(MAX_WORK_THREADS);
 		const inLine = threads.filter(({ waitsFor }) => waitsFor?.kind === "place");
 		if (inLine.length) expect(holding).toHaveLength(MAX_WORK_THREADS);
+		this.#expectComputerRulesHold(threads);
 		for (const { parent } of threads.filter((task) => !isFinal(task))) {
 			expect(parent && isFinal(this.tasks.get(parent) ?? { state: "failed" })).toBeFalsy();
 		}
@@ -462,6 +557,7 @@ const step = fc.oneof(
 			do: fc.constant("ask"),
 			at,
 			questions: fc.constantFrom(1, 1, 2),
+			thenRuns: fc.constantFrom(false, false, true),
 		}),
 	},
 	{
@@ -475,6 +571,9 @@ const step = fc.oneof(
 	{ weight: 3, arbitrary: fc.record({ do: fc.constant("tell missed answers") }) },
 	{ weight: 8, arbitrary: fc.record({ do: fc.constant("go on"), at }) },
 	{ weight: 6, arbitrary: fc.record({ do: fc.constant("await a command"), at }) },
+	{ weight: 8, arbitrary: fc.record({ do: fc.constant("run a command"), at }) },
+	{ weight: 6, arbitrary: fc.record({ do: fc.constant("end a running command"), at }) },
+	{ weight: 4, arbitrary: fc.record({ do: fc.constant("look at the computer") }) },
 	{ weight: 8, arbitrary: fc.record({ do: fc.constant("end a command"), at }) },
 	{ weight: 14, arbitrary: fc.record({ do: fc.constant("rule"), at, accepts: fc.boolean() }) },
 	{
@@ -512,6 +611,10 @@ function take(workspace: Workspace, action: Step): void {
 	const { tasks } = workspace;
 	if (action.do === "tell missed answers") {
 		workspace.tellMissedAnswers();
+		return;
+	}
+	if (action.do === "look at the computer") {
+		workspace.lookAtComputer();
 		return;
 	}
 	if (action.do === "assign") {
@@ -555,6 +658,8 @@ function take(workspace: Workspace, action: Step): void {
 			if (turn) workspace.endCommand(turn);
 			return;
 		}
+		case "end a running command":
+			return void workspace.endRunningCommand(action.at);
 		case "look after": {
 			const watched = pick(tasks.watched(), action.at);
 			if (watched) workspace.lookAfter(watched);
@@ -606,7 +711,10 @@ function take(workspace: Workspace, action: Step): void {
 	if (!running) return;
 	if (action.do === "hand on") workspace.handOn(running, action.to);
 	if (action.do === "publish") workspace.publish(running);
-	if (action.do === "ask") workspace.ask(running, action.questions);
+	if (action.do === "ask") {
+		workspace.ask(running, action.questions, action.thenRuns);
+	}
+	if (action.do === "run a command") workspace.runCommand(running);
 	if (action.do === "await a command") workspace.awaitCommand(running);
 	if (action.do === "end") workspace.end(running, action.text);
 }
@@ -641,10 +749,13 @@ function settle(workspace: Workspace): void {
 		} else if (answered) workspace.goOn(answered);
 		else if (paused) workspace.answer(paused);
 		else if (workspace.tellMissedAnswers()) continue;
+		else if (workspace.lookAtComputer()) continue;
 		else if (awaiting) workspace.endCommand(awaiting);
+		else if (workspace.endRunningCommand(0)) continue;
 		else if (received) workspace.begin(received);
 		else if (watched) {
 			expect(workspace.untoldAnswers()).toEqual([]);
+			expect(workspace.untoldComputerTurns()).toEqual([]);
 			workspace.lookAfter(watched);
 		} else return;
 	}
@@ -903,6 +1014,63 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			workspace.answer(asking);
 			expect(standing(workspace, [first])).toEqual(["place"]);
 			expect(asking.stage).toBe("paused");
+		});
+
+		it("use the computer one at a time, in order, and one that needs none goes on", () => {
+			const workspace = new Workspace();
+			const [first, second, third] = [start(workspace), start(workspace), start(workspace)];
+			const turns = [first, second, third].map((id) => beginIn(workspace, id));
+			const [building, waiting, researching] = turns;
+			if (!building || !waiting || !researching) throw new Error("A thread has no turn");
+			expect(workspace.useComputer(building)).toBe(true);
+			expect(workspace.useComputer(waiting)).toBe(false);
+			expect(standing(workspace, [first, second, third])).toEqual([
+				"running",
+				"computer",
+				"running",
+			]);
+			workspace.end(researching, "Found it");
+			workspace.ask(building);
+			deliverAll(workspace);
+			expect(standing(workspace, [first, second])).toEqual(["approval", "running"]);
+			deliverAll(workspace);
+			expect(waiting.stage).toBe("answered");
+			workspace.goOn(waiting);
+			expect(workspace.useComputer(waiting)).toBe(true);
+			workspace.answer(building);
+			workspace.goOn(building);
+			expect(workspace.useComputer(building)).toBe(false);
+			workspace.end(waiting, "Fixed");
+			deliverAll(workspace);
+			expect(standing(workspace, [first])).toEqual(["running"]);
+		});
+
+		it("keep the computer while they wait on the owner with a command running", () => {
+			const workspace = new Workspace();
+			const [first, second] = [start(workspace), start(workspace)];
+			const [asking, waiting] = [beginIn(workspace, first), beginIn(workspace, second)];
+			workspace.runCommand(asking);
+			workspace.useComputer(waiting);
+			workspace.ask(asking);
+			deliverAll(workspace);
+			workspace.lookAtComputer();
+			expect(standing(workspace, [second])).toEqual(["computer"]);
+			workspace.endRunningCommand(0);
+			workspace.lookAtComputer();
+			expect(standing(workspace, [second])).toEqual(["running"]);
+		});
+
+		it("pass the computer on when the one using it is stopped, and skip one stopped in line", () => {
+			const workspace = new Workspace();
+			const ids = [start(workspace), start(workspace), start(workspace)];
+			const turns = ids.map((id) => beginIn(workspace, id));
+			for (const turn of turns) workspace.runCommand(turn);
+			const [first = "", second = "", third = ""] = ids;
+			workspace.tasks.stopWorkThread("ada", second, "a-turn");
+			workspace.tasks.stopWorkThread("ada", first, "a-turn");
+			deliverAll(workspace);
+			expect(standing(workspace, [third])).toEqual(["running"]);
+			expect(workspace.tasks.onComputer()).toEqual([third]);
 		});
 
 		it("are given back to by the bot that started them, and by no other", () => {

@@ -144,6 +144,7 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("reconnect"), id: z.string(), app: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
 	z.object({ kind: z.literal("place") }),
+	z.object({ kind: z.literal("computer") }),
 	z.object({
 		kind: z.literal("check"),
 		checking: z.optional(z.literal(true)),

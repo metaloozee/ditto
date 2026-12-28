@@ -19,6 +19,7 @@ import {
 	MAX_TASK_DEPTH,
 	MAX_TASKS_PER_MESSAGE,
 	MAX_WORK_THREADS,
+	MAX_WORK_THREADS_ON_COMPUTER,
 	type Member,
 	type OrderingTurn,
 	type OwnerWait,
@@ -62,10 +63,30 @@ const isWorkedOn = (task: DelegatedTask) =>
 
 const isInLine = ({ waitsFor }: DelegatedTask) => waitsFor?.kind === "place";
 
-const holdsPlace = (task: DelegatedTask) => task.workThread === true && isWorkedOn(task);
+const waitsForComputer = ({ waitsFor }: DelegatedTask) => waitsFor?.kind === "computer";
 
-const takesInstructions = (task: Kept) =>
-	isInLine(task) || isWorkedOn(task) || waitsOnOwner(task.waitsFor);
+const holdsPlace = (task: DelegatedTask) =>
+	task.workThread === true && (isWorkedOn(task) || waitsForComputer(task));
+
+const ON_COMPUTER = "threadsOnComputer";
+
+interface OnComputer {
+	task: string;
+	bot: string;
+}
+
+const goingOn = (task: Kept): Kept =>
+	task.computerLine
+		? { ...task, state: "waiting", waitsFor: { kind: "computer" } }
+		: { ...task, state: "running" };
+
+const mayGoOn = (task: Kept) =>
+	isWorkedOn(task) ||
+	waitsForComputer(task) ||
+	waitsOnOwner(task.waitsFor) ||
+	task.line?.next === "running";
+
+const takesInstructions = (task: Kept) => isInLine(task) || mayGoOn(task);
 
 const missingFrom = ({ verdict }: DelegatedTask) =>
 	verdict && verdict.outcome !== "accepted" ? verdict.missing : undefined;
@@ -73,7 +94,16 @@ const missingFrom = ({ verdict }: DelegatedTask) =>
 export interface Delivery {
 	id: string;
 	task: string;
-	kind: "assignment" | "result" | "stop" | "news" | "instruction" | "place";
+	kind:
+		| "assignment"
+		| "result"
+		| "stop"
+		| "news"
+		| "instruction"
+		| "place"
+		| "computer"
+		| "give-back";
+	turn?: string;
 	token: string;
 }
 
@@ -97,6 +127,7 @@ interface Kept extends DelegatedTask {
 	retries?: number;
 	look?: { of: string; at: number; nudges: number };
 	line?: { at: number; next: "pending" | "running" | "return" };
+	computerLine?: { at: number; wait: string; turn: string };
 	stoppedIn?: string;
 	staleAlerts?: string[];
 }
@@ -324,16 +355,90 @@ export class Tasks {
 	}
 
 	#standInLine(from: Kept, next: NonNullable<Kept["line"]>["next"]): void {
-		const { waitsFor: _, ...task } = from;
+		const { waitsFor: _, computerLine, ...task } = from;
 		const last = Math.max(0, ...this.#all().map(({ line }) => line?.at ?? 0));
 		this.#keep({
 			...task,
 			state: "waiting",
 			waitsFor: { kind: "place" },
 			line: { at: last + 1, next },
+			...(computerLine && next === "running" ? { computerLine } : {}),
 			updatedAt: new Date().toISOString(),
 		});
+		this.#giveTurns();
+	}
+
+	#giveTurns(): void {
 		this.#givePlaces();
+		this.#giveComputer();
+	}
+
+	#onComputer(): OnComputer[] {
+		return this.#storage.kv.get<OnComputer[]>(ON_COMPUTER) ?? [];
+	}
+
+	onComputer(): string[] {
+		return this.#onComputer().map(({ task }) => task);
+	}
+
+	idleOnComputer(): (OnComputer & { isOver: boolean })[] {
+		return this.#onComputer().flatMap((each) => {
+			const task = this.#kept(each.task);
+			return task && holdsPlace(task) ? [] : [{ ...each, isOver: !task || !mayGoOn(task) }];
+		});
+	}
+
+	takeComputer(bot: string, turn: string): "taken" | "over" | { wait: string } {
+		const task = this.#ofTurn(bot, turn);
+		if (!task || !mayGoOn(task) || this.#hasEnded(turn)) return "over";
+		const onIt = this.#onComputer();
+		if (isWorkedOn(task)) {
+			if (onIt.some((each) => each.task === task.id)) return "taken";
+			if (onIt.length < MAX_WORK_THREADS_ON_COMPUTER) {
+				this.#storage.kv.put<OnComputer[]>(ON_COMPUTER, [...onIt, { task: task.id, bot }]);
+				return "taken";
+			}
+		}
+		if (task.computerLine?.turn === turn) return { wait: task.computerLine.wait };
+		const last = Math.max(0, ...this.#all().map(({ computerLine }) => computerLine?.at ?? 0));
+		const wait = `computer-${crypto.randomUUID()}`;
+		const begun = [...new Set([...this.#openTurns(task), turn])];
+		this.#storage.transactionSync(() => {
+			const inLine: Kept = { ...task, begun, computerLine: { at: last + 1, wait, turn } };
+			this.#storage.kv.put<Kept>(`task:${task.id}`, inLine);
+			if (isWorkedOn(task)) this.move(task.id, "waiting", { waitsFor: { kind: "computer" } });
+		});
+		return { wait };
+	}
+
+	giveBackComputer(bot: string): void {
+		const isLeft = this.idleOnComputer().some((each) => each.bot === bot);
+		if (!isLeft) return;
+		this.#storage.transactionSync(() => {
+			const others = this.#onComputer().filter((each) => each.bot !== bot);
+			this.#storage.kv.put<OnComputer[]>(ON_COMPUTER, others);
+			this.#giveComputer();
+		});
+	}
+
+	#giveComputer(): void {
+		for (;;) {
+			const onIt = this.#onComputer();
+			const isOnIt = ({ id }: Kept) => onIt.some(({ task }) => task === id);
+			const isFree = onIt.length < MAX_WORK_THREADS_ON_COMPUTER;
+			const [next] = this.#all()
+				.filter((task) => waitsForComputer(task) && (isFree || isOnIt(task)))
+				.sort((a, b) => (a.computerLine?.at ?? 0) - (b.computerLine?.at ?? 0));
+			if (!next?.computerLine) return;
+			const { computerLine, waitsFor: _, ...rest } = next;
+			const { id, bot } = next;
+			if (!isOnIt(next)) {
+				this.#storage.kv.put<OnComputer[]>(ON_COMPUTER, [...onIt, { task: id, bot: bot.id }]);
+			}
+			this.#keep({ ...rest, state: "running", updatedAt: new Date().toISOString() });
+			const { wait, turn } = computerLine;
+			this.#due({ id: wait, task: id, kind: "computer", turn });
+		}
 	}
 
 	#givePlaces(): void {
@@ -346,7 +451,7 @@ export class Tasks {
 			const { line, waitsFor: _, ...rest } = first;
 			const updatedAt = new Date().toISOString();
 			if (line.next === "running") {
-				this.#keep({ ...rest, state: "running", updatedAt });
+				this.#keep(goingOn({ ...rest, updatedAt }));
 				this.#due({ id: `place:${first.id}`, task: first.id, kind: "place" });
 				continue;
 			}
@@ -525,6 +630,7 @@ export class Tasks {
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
+		if (state === "running" && waitsForComputer(task)) return null;
 		if (task.workThread && !holdsPlace(task)) {
 			const leavesLine =
 				isFinal({ state }) || waitsFor?.kind === "check" || task.line?.next === "running";
@@ -539,10 +645,12 @@ export class Tasks {
 		const notices = task.notices.map((each) =>
 			each.state === "pending" && handedOver ? { ...each, state: "assigned" as const } : each,
 		);
-		const { waitsFor: _, line: __, ...rest } = task;
+		const { waitsFor: _, line: __, computerLine, ...rest } = task;
+		const staysInLine = waitsOnOwner(waitsFor) || waitsFor?.kind === "computer";
 		const moved: Kept = {
 			...rest,
 			...(waitsFor ? { waitsFor } : {}),
+			...(computerLine && staysInLine ? { computerLine } : {}),
 			state,
 			updatedAt: new Date().toISOString(),
 			notices,
@@ -554,7 +662,7 @@ export class Tasks {
 		this.#storage.transactionSync(() => {
 			this.#keep(moved);
 			if (isFinal(moved)) this.#endWorkThreadsOf(id);
-			if (moved.workThread) this.#givePlaces();
+			if (moved.workThread) this.#giveTurns();
 		});
 		return moved;
 	}
@@ -900,6 +1008,9 @@ export class Tasks {
 
 	#keep(task: Kept): void {
 		this.#storage.kv.put(`task:${task.id}`, task);
+		if (!holdsPlace(task) && this.onComputer().includes(task.id)) {
+			this.#due({ id: `give-back:${task.id}`, task: task.id, kind: "give-back" });
+		}
 		this.#due({ id: `news:${task.root}`, task: task.root, kind: "news" });
 	}
 

@@ -459,6 +459,7 @@ export type TaskWait =
 	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
 	| { kind: "place" }
+	| { kind: "computer" }
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
@@ -814,6 +815,7 @@ export const MAX_TASK_DEPTH = 2;
 export const MAX_TASKS_PER_MESSAGE = 5;
 export const MAX_SPECIALISTS = 10;
 export const MAX_WORK_THREADS = 3;
+export const MAX_WORK_THREADS_ON_COMPUTER = 1;
 export const MAX_INSTRUCTIONS = 20;
 export const WORK_THREAD_NAME = "a work thread";
 export const BOT_NAME_LENGTH = 40;
