@@ -535,6 +535,41 @@ describe("a work thread (#193)", () => {
 		expect(await standing(signedIn)).toEqual(["cancelled", "stalled"]);
 	}, 60_000);
 
+	it("stops the turn that reads its result with another's once the owner cancels it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await says(signedIn, "Ditto", "Busy.", true);
+		const busy = post(context, workspaceId, botId, "Plan my day");
+		await poll(async () => (await turns(signedIn, botId)).length).toBe(1);
+		const inbox = async () => (await botStored(context, workspaceId, botId)).inbox;
+		await works(signedIn, "They answer mail.");
+		const kept = await started(signedIn, botId, "Look at Acme");
+		await poll(inbox).toHaveLength(1);
+		await works(signedIn, "They sell shoes.");
+		const dropped = await started(signedIn, botId, "Look at Bolt");
+		await poll(inbox).toHaveLength(2);
+
+		await says(signedIn, "Ditto", "Reading both.", true);
+		await releaseWorkersAiTurn(accountId);
+		await busy;
+		await poll(async () => (await turns(signedIn, botId)).at(-1)).toMatchObject({
+			status: "running",
+			joined: [{ task: dropped.id }],
+		});
+		const { id: both } = (await turns(signedIn, botId)).at(-1) ?? {};
+		await says(signedIn, "Ditto", "Only Acme, then.");
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${dropped.id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(async () => (await replied(signedIn, botId)).at(-1)).toEqual([
+			"completed",
+			"Only Acme, then.",
+		]);
+		const all = await turns(signedIn, botId);
+		expect(all.find(({ id }) => id === both)?.status).toBe("stopped");
+		expect(all.at(-1)?.result).toMatchObject({ task: kept.id });
+		expect(all.at(-1)).not.toHaveProperty("joined");
+	}, 60_000);
+
 	it("ends with its bot, and leaves nothing of what it said", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -1606,12 +1641,17 @@ describe("work threads on the owner's page (#194)", () => {
 			const quoting = (quote: string) => ({ accept: true, ...finding(quote) });
 			await calls(signedIn, "Ditto", "check_result", quoting("Acme asks 40 USD"));
 			await calls(signedIn, "Ditto", "check_result", quoting("Leave Bolt out"));
+			await calls(signedIn, "Ditto", "check_result", {
+				...quoting("Leave Bolt out"),
+				changed: [{ name: "prices.csv", part: "file", quote: "make no file" }],
+			});
 			await says(signedIn, "Ditto", "Acme asks 40 USD.");
 			await releaseWorkersAiTurn(accountId);
 			await poll(() => standing(signedIn)).toEqual(["completed"]);
 			const told = (await askedOf(signedIn, "Ditto")).map(({ said }) => said.at(-1)?.text ?? "");
 			expect(told.some((text) => /Leave Bolt out, and make no file\./.test(text))).toBe(true);
-			expect(told.join("\n")).toContain("prices.csv wasn’t published.");
+			expect(told.join("\n").split("prices.csv wasn’t published.").length).toBeGreaterThan(2);
+			expect(await turns(signedIn, botId)).toHaveLength(2);
 		}, 60_000);
 
 		it("starts no turn for a message, and reads one sent in line with its brief", async () => {
@@ -1664,6 +1704,21 @@ describe("work threads on the owner's page (#194)", () => {
 			expect(reviews.at(-1)?.at(-1)?.text).toContain(
 				"The owner then said:\nClear the old build first.",
 			);
+		}, 60_000);
+
+		it("has its bot's actions on its result reviewed against what the owner wrote to it", async () => {
+			const signedIn = await onComputer();
+			const { thread } = await held(signedIn, TITLE);
+			await works(signedIn, "Acme asks 40 USD.");
+			await calls(signedIn, "Ditto", "shell", { command: COMMAND });
+			await reviewerIsUnsure(signedIn);
+			await writes(signedIn, thread.id, "Delete nothing.");
+			await releaseWorkersAiTurn(signedIn.accountId);
+			await poll(async () => (await turns(signedIn, signedIn.botId)).at(-1)?.status).toBe("paused");
+			const reviews = (await workersAiConversations(signedIn.accountId)).filter((said) =>
+				said.some(({ text }) => text.includes("You review one action")),
+			);
+			expect(reviews.at(-1)?.at(-1)?.text).toContain("The owner then said:\nDelete nothing.");
 		}, 60_000);
 
 		it("gives back what a stopped thread never read, until the owner lets it go", async () => {

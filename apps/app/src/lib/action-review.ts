@@ -47,13 +47,25 @@ export function withSteers(message: string, steered: readonly TurnSteer[] = []):
 	return [message, ...steered.map((each) => `The owner then said:\n${each.message}`)].join("\n\n");
 }
 
+export interface SteeredWork {
+	authority: TaskAuthority;
+	steered?: readonly TurnSteer[];
+}
+
 export function jointAuthority(
-	first: TaskAuthority,
-	all: readonly { authority: TaskAuthority }[],
+	first: SteeredWork,
+	others: readonly SteeredWork[] = [],
 ): TaskAuthority {
-	const messages = new Set([first.message, ...all.map(({ authority }) => authority.message)]);
-	const message = [...messages].join("\n\nIn another message, the owner wrote:\n");
-	return { ...first, message };
+	const steersOf = new Map<string, Map<string, TurnSteer>>();
+	for (const { authority, steered = [] } of [first, ...others]) {
+		const steers = steersOf.get(authority.message) ?? new Map<string, TurnSteer>();
+		for (const steer of steered) steers.set(steer.id, steer);
+		steersOf.set(authority.message, steers);
+	}
+	const message = [...steersOf]
+		.map(([asked, steers]) => withSteers(asked, [...steers.values()]))
+		.join("\n\nIn another message, the owner wrote:\n");
+	return { ...first.authority, message };
 }
 
 function proposed(action: ActionOf<RuledKind>, folder: string): string {

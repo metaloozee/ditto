@@ -701,7 +701,10 @@ const isRefusal = (outcome: Outcome, answer: Response | "unreachable" | null) =>
 const checksResult = ({ result, joined = [] }: Turn) =>
 	[result, ...joined].some((each) => each !== undefined && !each.stalled);
 
-const deliveriesReadIn = ({ id, joined = [] }: Turn) => [...joined.map((each) => each.id), id];
+const deliveriesReadIn = ({ id, joined = [] }: Pick<Turn, "id" | "joined">) => [
+	...joined.map((each) => each.id),
+	id,
+];
 
 function taskOf(turn: Turn): string {
 	const { message, startedAt, assignment, result } = turn;
@@ -2120,10 +2123,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async withdraw(turns: string[]): Promise<void> {
 		await this.#open();
 		for (const id of turns) {
-			const turn = this.ctx.storage.kv.get<Turn>(`turn:${id}`);
+			const turnId = this.#turnReading(id);
+			const turn = this.ctx.storage.kv.get<Turn>(`turn:${turnId}`);
 			if (turn && !turn.assignment && !turn.result && !turn.thread) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
-			if (this.#running?.id === id) this.#abort(this.#running);
+			if (this.#running?.id === turnId) this.#abort(this.#running);
 			if (turn?.status === "paused" || turn?.status === "interrupted") {
 				await this.#stopWaiting(turn);
 			}
@@ -2132,7 +2136,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#isWithdrawn(id: string): boolean {
-		return this.ctx.storage.kv.get(`withdrawn:${id}`) === true;
+		const { kv } = this.ctx.storage;
+		const { joined = [] } = kv.get<Turn>(`turn:${id}`) ?? {};
+		return deliveriesReadIn({ id, joined }).some((each) => kv.get(`withdrawn:${each}`) === true);
+	}
+
+	#turnReading(delivery: string): string {
+		return this.ctx.storage.kv.get<string>(JOINED + delivery) ?? delivery;
 	}
 
 	async #stopWaiting(waiting: Turn): Promise<void> {
@@ -2160,7 +2170,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		askedFor: string,
 		{ quietMs, giveUp }: { quietMs: number; giveUp: boolean },
 	): Promise<TurnStanding> {
-		const turnId = this.ctx.storage.kv.get<string>(JOINED + askedFor) ?? askedFor;
+		const turnId = this.#turnReading(askedFor);
 		await this.#open();
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		const held = unfinished && (await this.ctx.storage.get<Turn>(`turn:${unfinished}`));
@@ -2277,6 +2287,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async #tellReadsTogether(turn: string, joined: string[]): Promise<boolean> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return false;
+			await workspace.readsTogether(this.#botId, turn, joined);
+			return true;
+		} catch (error) {
+			console.error("The Workspace wasn't told which results one turn reads:", error);
+			return false;
+		}
+	}
+
 	async #dropReceived(id: string): Promise<void> {
 		const inbox = await this.#inbox();
 		await this.ctx.storage.put(
@@ -2364,7 +2386,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (!wasRead) await workspace?.endedUnread(this.#botId, delivery);
 				else await workspace?.endedWithoutResult(this.#botId, delivery, appsReadIn(turn));
 			}
-			if (text === undefined || !turn.assignment)
+			if (turn.joined && !turn.assignment && !wasRead)
+				await workspace?.endedUnread(this.#botId, turnId);
+			else if (text === undefined || !turn.assignment)
 				await workspace?.endedWithoutResult(this.#botId, turnId, had);
 			else {
 				await workspace?.proposeResult(this.#botId, {
@@ -3515,7 +3539,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		try {
 			const prompt = reviewPrompt({
 				message: withSteers(
-					opened ? jointAuthority(opened.authority, turn.joined ?? []).message : owner,
+					opened ? jointAuthority(opened, turn.joined).message : owner,
 					this.#workThread() ? this.#steeredSoFar() : turn.steered,
 				),
 				...(opened
@@ -4171,7 +4195,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					continue;
 				}
 				const together = reportedTogetherWith(received, inbox);
-				const taken = [id, ...together.map((each) => each.id)];
+				const joined = together.map((each) => each.id);
+				if ("result" in received && received.result.workThread) {
+					if (!(await this.#tellReadsTogether(id, joined))) return this.#inboxLater(accountId);
+					if ((await this.#nextTurns()).length) continue;
+				}
+				const taken = [id, ...joined];
+				const left = await this.#inbox();
+				if (!taken.every((each) => left.some((one) => receivedId(one) === each))) continue;
 				turn = {
 					id,
 					pair: grant.pair,
@@ -4193,7 +4224,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					}
 					await this.#begin(turn, {
 						unfinished: id,
-						inbox: inbox.filter((each) => !taken.includes(receivedId(each))),
+						inbox: left.filter((each) => !taken.includes(receivedId(each))),
 						...Object.fromEntries(together.map((each) => [JOINED + each.id, id])),
 					});
 					this.#log.append(openingMessage(turn));

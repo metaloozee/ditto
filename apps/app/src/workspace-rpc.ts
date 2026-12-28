@@ -521,11 +521,18 @@ export interface Finding {
 	file?: string;
 }
 
+export interface ChangedFile {
+	name: string;
+	part: "file" | "columns" | "rows";
+	quote: string;
+}
+
 export interface Judgement extends AppsRead {
 	turn: string;
 	accept: boolean;
 	missing?: string;
 	findings?: Finding[];
+	changed?: ChangedFile[];
 }
 
 export type CheckOutcome = "accepted" | "returned" | "failed";
@@ -1002,6 +1009,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	workThread(id: string): { worker: string; view: WorkThreadView } | null;
 	workThreadSaid(thread: string, turn: string, text: string): Promise<void>;
 	taskStarted(bot: string, turn: string): Promise<void>;
+	readsTogether(bot: string, turn: string, joined: string[]): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	turnMoved(bot: string, activity: BotActivity): void;

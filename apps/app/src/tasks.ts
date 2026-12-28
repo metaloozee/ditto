@@ -1,4 +1,4 @@
-import type { TurnPublication } from "./bot-rpc.ts";
+import type { TurnPublication, TurnSteer } from "./bot-rpc.ts";
 import { jointAuthority, withSteers } from "./lib/action-review.ts";
 import type { ShownApp } from "./lib/apps.ts";
 import type { OpenedPullRequest } from "./lib/pushes.ts";
@@ -73,6 +73,8 @@ const waitsForComputer = ({ waitsFor }: DelegatedTask) => waitsFor?.kind === "co
 const holdsPlace = (task: DelegatedTask) =>
 	task.workThread === true && (isWorkedOn(task) || waitsForComputer(task));
 
+const TURN_JOINED = "taskTurnJoined:";
+
 const ON_COMPUTER = "threadsOnComputer";
 
 interface OnComputer {
@@ -129,6 +131,7 @@ interface Kept extends DelegatedTask {
 	turn?: string;
 	begun?: string[];
 	alert?: string;
+	steered?: TurnSteer[];
 	retries?: number;
 	look?: { of: string; at: number; nudges: number };
 	line?: { at: number; next: "pending" | "running" | "return" };
@@ -272,7 +275,8 @@ export class Tasks {
 						"This work was already handed on as far as it may go. Do it yourself, or say what you need.",
 				};
 			}
-			authority = woke?.parent === parent.id ? woke.authority : parent.authority;
+			const parts = reported.filter((task) => task.parent === parent?.id);
+			authority = woke?.parent === parent.id ? jointAuthority(woke, parts) : parent.authority;
 		} else {
 			if (requester.id !== chiefOfStaff && !workThread) {
 				return { refused: "Only Ditto starts a task. Ask the owner to give this one to Ditto." };
@@ -286,7 +290,7 @@ export class Tasks {
 					return { refused: "The owner cancelled that work, so nothing follows from it." };
 				}
 				const standing = reported.filter((task) => !isOverruled(task, turn.id));
-				authority = jointAuthority(woke.authority, standing);
+				authority = jointAuthority(woke, standing);
 			}
 			const started = this.#all().filter(
 				(task) => !task.parent && task.authority.turn === authority.turn,
@@ -694,22 +698,42 @@ export class Tasks {
 	isCancelled(bot: string, turn: string): boolean {
 		const task = this.#ofTurn(bot, turn);
 		if (task) return task.state === "cancelled";
-		const id = this.#storage.kv.get<string>(`taskWoke:${turn}`);
-		const woke = id && this.#kept(id);
-		return !!woke && woke.requester.id === bot && isOverruled(woke, turn);
+		return [turn, ...this.#joinedIn(turn)].some((delivery) => {
+			const id = this.#storage.kv.get<string>(`taskWoke:${delivery}`);
+			const woke = id && this.#kept(id);
+			return !!woke && woke.requester.id === bot && isOverruled(woke, turn);
+		});
 	}
 
-	#requesterTurns(task: Kept): string[] {
+	readsTogether(turn: string, joined: string[]): void {
+		if (joined.length) this.#storage.kv.put(TURN_JOINED + turn, joined);
+		else this.#storage.kv.delete(TURN_JOINED + turn);
+	}
+
+	#joinedIn(turn: string): string[] {
+		return this.#storage.kv.get<string[]>(TURN_JOINED + turn) ?? [];
+	}
+
+	#turnsReading(delivery: string): string[] {
+		const joinedBy = [...this.#storage.kv.list<string[]>({ prefix: TURN_JOINED })]
+			.filter(([, joined]) => joined.includes(delivery))
+			.map(([key]) => key.slice(TURN_JOINED.length));
+		return [delivery, ...joinedBy];
+	}
+
+	#deliveriesToRequester(task: Kept): string[] {
 		if (task.parent) return [];
 		return [...this.#storage.kv.list<string>({ prefix: "taskWoke:" })]
 			.filter(([, of]) => of === task.id)
 			.map(([key]) => key.slice("taskWoke:".length))
-			.filter((turn) => turn !== task.stoppedIn);
+			.filter((delivery) => !this.#turnsReading(delivery).some((turn) => turn === task.stoppedIn));
 	}
 
 	actionKeys(id: string): string[] {
 		const task = this.#kept(id);
-		return task ? [id, ...this.#requesterTurns(task)] : [id];
+		if (!task) return [id];
+		const turns = this.#deliveriesToRequester(task).flatMap((each) => this.#turnsReading(each));
+		return [id, ...new Set(turns)];
 	}
 
 	turnsOf(id: string): Map<string, string[]> {
@@ -720,7 +744,7 @@ export class Tasks {
 			.map(([key]) => key.slice("taskTurn:".length));
 		return new Map([
 			[task.bot.id, turns],
-			[task.requester.id, this.#requesterTurns(task)],
+			[task.requester.id, this.#deliveriesToRequester(task)],
 		]);
 	}
 
@@ -855,7 +879,7 @@ export class Tasks {
 			const delivery = this.#toRequester(task);
 			const heard = steered?.length ? { steered } : {};
 			const result = { operation, turn, text: said, files, at, delivery, ...heard };
-			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
+			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, ...heard, result });
 			if (!task.workThread) this.#timeline.proposed(task, result);
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 		});
@@ -891,7 +915,7 @@ export class Tasks {
 			if (this.#awaits(task)) {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
 			} else if (task.turn === undefined || task.turn === turn || this.#hasEnded(task.turn)) {
-				this.#stall(task);
+				this.#stall(steered?.length ? { ...task, steered } : task);
 			}
 		});
 	}
@@ -905,7 +929,12 @@ export class Tasks {
 			this.#checkEnded(bot, turn);
 			this.#end(turn);
 			if (isProposed(task) && task.result?.delivery === turn) this.#sendResult(task.id);
-			else if (hasStopped(task) && task.alert === turn) {
+			else if (task.state === "failed" && task.result && task.verdict?.delivery === turn) {
+				const delivery = this.#toRequester(task);
+				const result = { ...task.result, delivery };
+				const verdict = { ...task.verdict, delivery };
+				this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result, verdict });
+			} else if (hasStopped(task) && task.alert === turn) {
 				const alert = this.#toRequester(task);
 				this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert });
 			}
@@ -1024,7 +1053,7 @@ export class Tasks {
 			...(kept.workThread ? { workThread: true } : {}),
 			brief: briefOf(kept),
 			...(kept.instructions ? { instructions: kept.instructions } : {}),
-			...(result?.steered ? { steered: result.steered } : {}),
+			...(kept.steered ? { steered: kept.steered } : {}),
 			requires,
 			...appsReadIn(kept, parent),
 			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),

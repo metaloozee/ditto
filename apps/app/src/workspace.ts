@@ -86,7 +86,7 @@ import {
 	refusalIn,
 } from "./pull-requests.ts";
 import { SharedProfile } from "./shared-profile.ts";
-import { type FileText, quotesOneOf, unmet, unproven } from "./task-check.ts";
+import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
@@ -2459,6 +2459,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed;
 	}
 
+	async readsTogether(bot: string, turn: string, joined: string[]): Promise<void> {
+		if (this.#worker(bot)) this.#tasks.readsTogether(turn, joined);
+	}
+
 	async taskStarted(bot: string, turn: string): Promise<void> {
 		if (!this.#worker(bot)) return;
 		this.#tasks.started(bot, turn);
@@ -2695,7 +2699,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async judge(
 		bot: string,
-		{ turn, accept, missing = "", findings = [], appsRead }: Judgement,
+		{ turn, accept, missing = "", findings = [], changed = [], appsRead }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
@@ -2716,10 +2720,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return outcome ? { outcome } : over;
 		}
 		const steers = (task.result.steered ?? []).map(({ message }) => message);
-		const lacking = quotesOneOf(steers, findings) ? [] : await this.#unmet(task);
+		const standing = stillRequired(task.requires, changed, steers);
+		if ("refused" in standing) return standing;
+		const { requires } = standing;
+		const lacking = await this.#unmet({ ...task, requires });
 		if (lacking.length) {
 			const unlessChanged = steers.length
-				? ", unless the owner's later words to the thread changed that: then quote those words in a finding"
+				? ", unless the owner's later words to the thread changed exactly that: then name the file and that part in changed, with those words as the quote"
 				: "";
 			return {
 				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that${unlessChanged}.`,
@@ -2728,7 +2735,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const evidence = await this.#evidenceIn(task.result.files, findings);
 		if ("refused" in evidence) return evidence;
 		const why = unproven(
-			task.requires,
+			requires,
 			findings,
 			[task.result.text, ...steers, ...evidence.texts],
 			evidence.cited,

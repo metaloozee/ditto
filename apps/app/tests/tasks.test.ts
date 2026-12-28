@@ -1286,6 +1286,90 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			expect(message).toContain("Compare vendors");
 			expect(message).toContain("Find a venue");
 		});
+
+		describe("read together in one turn", () => {
+			function twoRead() {
+				const workspace = new Workspace();
+				const { tasks } = workspace;
+				const threads = ["one", "two"].map((id) => {
+					const thread = start(workspace, "ada", { id, message: `Compare ${id}` });
+					workspace.end(beginIn(workspace, thread), "Done");
+					return { thread, delivery: tasks.get(thread)?.result?.delivery ?? "" };
+				});
+				const [first, second] = threads;
+				if (!first || !second) throw new Error("Two threads weren't started");
+				tasks.readsTogether(first.delivery, [second.delivery]);
+				return { tasks, first, second };
+			}
+
+			it("are all barred once the owner cancels one, and the others are sent again", () => {
+				const { tasks, first, second } = twoRead();
+				expect(tasks.isCancelled("ada", first.delivery)).toBe(false);
+				tasks.cancel(second.thread);
+				expect(tasks.isCancelled("ada", first.delivery)).toBe(true);
+				expect(tasks.actionKeys(second.thread)).toContain(first.delivery);
+				expect(tasks.turnsOf(second.thread).get("ada")).toEqual([second.delivery]);
+
+				tasks.endedUnread("ada", second.delivery);
+				tasks.endedUnread("ada", first.delivery);
+				const again = tasks.get(first.thread)?.result?.delivery ?? "";
+				expect(again).not.toBe(first.delivery);
+				expect(tasks.returned(again, first.thread)).toMatchObject({ text: "Done" });
+				expect(tasks.isCancelled("ada", again)).toBe(false);
+			});
+
+			it("tell of a failed one again when the turn that heard of it was stopped", () => {
+				const { tasks, first, second } = twoRead();
+				let { delivery } = first;
+				for (let tries = 0; tries <= MAX_RETURNS; tries++) {
+					tasks.giveBack(first.thread, delivery, ["The prices"]);
+					if (tasks.get(first.thread)?.state === "failed") break;
+					const turn = `again-${tries}`;
+					const due = tasks
+						.deliveries()
+						.find(({ task, kind }) => task === first.thread && kind === "assignment");
+					tasks.proposeResult(tasks.get(first.thread)?.bot.id ?? "", {
+						operation: turn,
+						turn: due?.id ?? "",
+						text: "Done",
+					});
+					delivery = tasks.get(first.thread)?.result?.delivery ?? "";
+				}
+				tasks.readsTogether(delivery, [second.delivery]);
+				tasks.cancel(second.thread);
+				tasks.endedUnread("ada", delivery);
+				const again = tasks.get(first.thread)?.result?.delivery ?? "";
+				expect(again).not.toBe(delivery);
+				expect(tasks.returned(again, first.thread)).toMatchObject({ failed: ["The prices"] });
+			});
+
+			it("go on in the turn that itself stopped one of them", () => {
+				const { tasks, first, second } = twoRead();
+				tasks.stopWorkThread("ada", second.thread, first.delivery);
+				expect(tasks.isCancelled("ada", first.delivery)).toBe(false);
+				expect(tasks.turnsOf(second.thread).get("ada")).toEqual([]);
+				expect(tasks.actionKeys(second.thread)).toEqual([second.thread]);
+			});
+		});
+
+		it.each(["Done", ""])(
+			"pass what the owner wrote to a thread on to what follows from it, when it ends with %j",
+			(text) => {
+				const workspace = new Workspace();
+				const { tasks } = workspace;
+				const thread = start(workspace, "ada", { id: "one", message: "Email the vendors" });
+				const { bot, id } = beginIn(workspace, thread);
+				const steered = [{ id: "later", message: "Send no email", at: 0 }];
+				if (text) tasks.proposeResult(bot, { operation: id, turn: id, text, steered });
+				else tasks.endedWithoutResult(bot, id, { steered });
+				const due = tasks.deliveries().find((each) => each.kind === "result");
+				expect(tasks.returned(due?.id ?? "", thread)?.steered).toEqual(steered);
+				const next = start(workspace, "ada", { id: due?.id ?? "", result: true });
+				expect(tasks.get(next)?.authority.message).toBe(
+					"Email the vendors\n\nThe owner then said:\nSend no email",
+				);
+			},
+		);
 	});
 
 	it("returns a result at most as often as it may, then fails its task", () => {
