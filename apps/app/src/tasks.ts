@@ -26,7 +26,6 @@ import {
 	type OrderingTurn,
 	type OwnerWait,
 	type ProposedResult,
-	RECENT_WORK_THREADS,
 	RESULT_LENGTH,
 	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
@@ -1077,10 +1076,6 @@ export class Tasks {
 	): WorkThreadView[] {
 		const its = this.#all().filter((task) => task.workThread && task.requester.id === bot);
 		const line = this.#inLine().map(({ id }) => id);
-		const recent = its
-			.filter(isFinal)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-			.slice(0, RECENT_WORK_THREADS);
 		return its.map((thread): WorkThreadView => {
 			const { id, title, state, waitsFor, createdAt, updatedAt, retries } = thread;
 			const { result, startedIn = thread.authority.turn } = thread;
@@ -1101,7 +1096,7 @@ export class Tasks {
 				...(startsAgain ? { startingAgain: true } : {}),
 				...(thread.begun?.length ? {} : { brief: thread.brief }),
 				...(missing ? { missing } : {}),
-				...(result && state !== "cancelled" && recent.includes(thread)
+				...(result && isFinal(thread) && state !== "cancelled"
 					? {
 							result: {
 								text: result.text,

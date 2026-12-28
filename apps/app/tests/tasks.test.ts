@@ -15,6 +15,7 @@ import {
 	MAX_WORK_THREADS_ON_COMPUTER,
 	type Member,
 	type OrderingTurn,
+	RECENT_WORK_THREADS,
 	waitsOnOwner,
 } from "../src/workspace-rpc.ts";
 import { memoryStorage, replayableIds } from "./memory-storage.ts";
@@ -1164,6 +1165,19 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 					result: { text: "Acme is the cheapest", files: [], appsRead: [{ id: "notion" }] },
 				},
 			]);
+		});
+
+		it("keep their result to show however many ended after them", () => {
+			const workspace = new Workspace();
+			const ids = Array.from({ length: RECENT_WORK_THREADS + 1 }, (_, at) => {
+				const id = start(workspace, "ada", { id: `message-${at}`, message: "Compare" });
+				workspace.end(beginIn(workspace, id), `Result ${at}`);
+				workspace.tasks.accept(id, workspace.tasks.get(id)?.result?.delivery ?? "", []);
+				return id;
+			});
+			expect(shownTo(workspace, "ada").map(({ id, result }) => [id, result?.text])).toEqual(
+				ids.map((id, at) => [id, `Result ${at}`]),
+			);
 		});
 
 		it("say they start again until they work, and which turn told of a failure", () => {
