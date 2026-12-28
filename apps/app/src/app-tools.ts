@@ -14,7 +14,8 @@ import type {
 	UsableApp,
 } from "./app-rpc.ts";
 import { whatWasDone, labelOf } from "./lib/apps.ts";
-import { answer, quoted } from "./team.ts";
+import { quoted } from "./team.ts";
+import { answer } from "./tool-answer.ts";
 import type { ActionSchema, ReadPart } from "./workspace-rpc.ts";
 
 export const FIND_APP_ACTION = "find_app_action";

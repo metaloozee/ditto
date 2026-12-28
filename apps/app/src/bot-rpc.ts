@@ -10,6 +10,7 @@ import type {
 	AnsweredAction,
 	Assignment,
 	BlockedSite,
+	InstructionDelivery,
 	Member,
 	ReadSiteList,
 	ReconnectRequest,
@@ -18,6 +19,7 @@ import type {
 	ThreadDelivery,
 	ThreadRef,
 	TurnStanding,
+	WorkThreadIdentity,
 } from "./workspace-rpc.ts";
 
 export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
@@ -47,6 +49,8 @@ export interface TurnSiteRequest {
 	at: number;
 }
 
+export type JoinedResult = Omit<ReturnedResult, "within" | "appsRead">;
+
 export interface Turn {
 	id: string;
 	pair: Pair;
@@ -54,6 +58,8 @@ export interface Turn {
 	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
+	joined?: JoinedResult[];
+	instructed?: TurnSteer[];
 	thread?: ThreadRef &
 		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	proposed?: string;
@@ -317,7 +323,12 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
 	reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void>;
 	whyNoTasks(accountId: string): Promise<string | null>;
-	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	assigned(
+		accountId: string,
+		assignment: Assignment,
+		workThread?: WorkThreadIdentity,
+	): Promise<void>;
+	instructed(instruction: InstructionDelivery): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
 	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
 	withdraw(turns: string[]): Promise<void>;

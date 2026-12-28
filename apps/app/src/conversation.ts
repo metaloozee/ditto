@@ -676,6 +676,8 @@ export class Conversation {
 
 	readonly #turnTools: () => ToolRegistration[];
 
+	readonly #offers: (tool: string) => boolean;
+
 	readonly #untrusted: (message: Message) => boolean;
 	readonly #recall: (turnId: string) => Promise<string | undefined>;
 	readonly #repeatedRecalled: (turnId: string) => Promise<boolean>;
@@ -687,6 +689,7 @@ export class Conversation {
 			tools = [],
 			instructions,
 			turnTools = () => [],
+			offers = () => true,
 			sections = [],
 			untrusted = () => false,
 			recall = async () => undefined,
@@ -695,6 +698,7 @@ export class Conversation {
 			tools?: ToolRegistration[];
 			instructions: () => string;
 			turnTools?: () => ToolRegistration[];
+			offers?: (tool: string) => boolean;
 			sections?: PromptSection[];
 			untrusted?: (message: Message) => boolean;
 			recall?: (turnId: string) => Promise<string | undefined>;
@@ -702,6 +706,7 @@ export class Conversation {
 		},
 	) {
 		this.#turnTools = turnTools;
+		this.#offers = offers;
 		this.#untrusted = untrusted;
 		this.#recall = recall;
 		this.#repeatedRecalled = repeatedRecalled;
@@ -867,7 +872,11 @@ export class Conversation {
 				const credential = transport.credential;
 				await this.#credentials.modify(transport.provider, async () => credential);
 			}
-			this.#registry.install(this.#tools);
+			const offered: Extension = {
+				...this.#tools,
+				tools: this.#tools.tools.filter(({ name }) => this.#offers(name)),
+			};
+			this.#registry.install(offered);
 			const tools = this.#turnTools();
 			const turnTools: Extension = { name: "ditto.turn-tools", tools };
 			if (tools.length) this.#registry.install(turnTools);
@@ -928,7 +937,7 @@ export class Conversation {
 				entries = await session.messages();
 			}
 			if (isOutOfRounds() && !signal.aborted) {
-				this.#registry.uninstall(this.#tools);
+				this.#registry.uninstall(offered);
 				this.#registry.uninstall(turnTools);
 				this.#mustAnswer = true;
 				const answering = await session.continue({ operationId: crypto.randomUUID() });
