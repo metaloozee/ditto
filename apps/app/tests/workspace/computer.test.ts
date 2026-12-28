@@ -6,6 +6,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
+import { reachDeadline } from "../models/computer.ts";
 import { addSpecialist, botPath, owner as modelOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -214,6 +215,27 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 			await stop(context, workspaceId);
 		}
 	}, 420_000);
+
+	it("saves files changed just before it stops at its deadline", async () => {
+		const { context, workspaceId, botId } = await modelOwner();
+		try {
+			await start(context, workspaceId);
+			await asShell(
+				await containerOf(workspaceId),
+				`mkdir -p /work/${botId} && echo last-minute >/work/${botId}/notes.txt`,
+			);
+			await reachDeadline(context, workspaceId);
+			const stopped = await status(context, workspaceId);
+			expect(stopped).toMatchObject({ computer: "stopped", files: [{ bot: botId }] });
+			expect(stopped).not.toHaveProperty("filesUnsaved");
+
+			await start(context, workspaceId);
+			const next = await containerOf(workspaceId);
+			await expect(asShell(next, `cat /work/${botId}/notes.txt`)).resolves.toBe("last-minute\n");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
 
 	it("keeps working files when the owner stops it from the panel, and asks first while a command runs", async () => {
 		const { context, workspaceId, botId } = await modelOwner();

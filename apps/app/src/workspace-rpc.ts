@@ -69,6 +69,7 @@ export type ComputerStatus =
 			computer: "stopped";
 			starting?: true;
 			files: FilesBackup[];
+			filesUnsaved?: FilesUnsaved;
 	  }
 	| {
 			computer: "running";
@@ -79,6 +80,7 @@ export type ComputerStatus =
 			network: NetworkStatus;
 			files: FilesBackup[];
 			filesRestore: FilesRestore | null;
+			filesUnsaved?: FilesUnsaved;
 			screens: HeldScreen[];
 			waiting: ScreenWait[];
 	  };
@@ -102,6 +104,11 @@ export interface FilesBackup {
 	bot: string;
 	savedAt: string;
 	bytes: number;
+}
+
+export interface FilesUnsaved {
+	stoppedAt: string;
+	bots: string[];
 }
 
 export type FilesRestore = "restored" | "failed";

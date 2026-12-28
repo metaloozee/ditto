@@ -84,6 +84,7 @@ An action that lands on anything but a web page is undone and nothing there is r
 - A process a command detaches on purpose can outlive its group. It can't hold the computer open, and it ends with the instance.
 - The fingerprint is taken before packing, so a change made meanwhile makes the next one differ. `tar` exits 1 when a file changed as it was read, which still leaves a whole archive.
 - Modification times and modes survive the round trip. A restored folder would otherwise look changed.
+- The Workspace asks for every folder once more before it stops the instance, at its deadline too, and gives up after five minutes ([ADR-0013](../docs/adr/0013-run-the-shared-computer-on-cloudflare-containers.md)).
 - Only the bots' folders cross restarts. A shell profile could carry startup code or credentials.
 
 ## Things that look removable

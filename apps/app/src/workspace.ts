@@ -20,6 +20,7 @@ import type {
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
+import { ComputerLifetime } from "./computer-lifetime.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
 import { sha256Hex } from "./digest.ts";
@@ -101,6 +102,7 @@ import type {
 	DelegatedTask,
 	FilesBackup,
 	FilesRestore,
+	FilesUnsaved,
 	Finding,
 	GatedAction,
 	GatedOutcome,
@@ -168,6 +170,7 @@ const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
 const CHECKPOINT_SECONDS = 60;
 const FILES_KEPT = "filesBackup:";
+const FILES_UNSAVED = "filesUnsaved";
 const DELETED = "deletedBot:";
 const ACTIVITY = "activity:";
 const hasEnded = ({ status }: BotActivity) =>
@@ -940,6 +943,16 @@ const WATCH_COMMANDS_MS = 10_000;
 
 const WATCH_COMMANDS_TEST_MS = 1_000;
 
+const COMMAND_LOOKUP_MS = 30_000;
+
+const LIFETIME_STEP_MS = 15 * 60_000;
+
+const SAVING_BEFORE_STOP_MS = 5 * 60_000;
+
+const SAVING_BEFORE_STOP_TEST_MS = 10_000;
+
+const STOP_AGAIN_MS = 10_000;
+
 const APPROVAL_MS = 15 * 60_000;
 
 function repositoryOf({ args }: AppChangeAction): string {
@@ -1170,6 +1183,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#posting: Promise<unknown> = Promise.resolve();
 	readonly #dispatches: Dispatches;
 	readonly #commandWaits: CommandWaits;
+	readonly #savingBeforeStopMs: number;
+	readonly #lifetime: ComputerLifetime;
 	readonly #desk: DeskFeed;
 	readonly #appAccess: AppAccess;
 	readonly #appCalls: AppCalls;
@@ -1194,6 +1209,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#workThreads = new WorkThreads(ctx.storage);
 		this.#dispatches = new Dispatches(ctx.storage);
 		this.#commandWaits = new CommandWaits(ctx.storage, this.#tasks);
+		this.#savingBeforeStopMs =
+			env.TEST_HOOKS === "on" ? SAVING_BEFORE_STOP_TEST_MS : SAVING_BEFORE_STOP_MS;
+		this.#lifetime = new ComputerLifetime(ctx.storage.kv, {
+			normalMs: Number(env.COMPUTER_LIFETIME_SECONDS) * 1000,
+			hardLimitMs: Number(env.COMPUTER_MAX_LIFETIME_SECONDS) * 1000,
+			stepMs: LIFETIME_STEP_MS,
+			savingMs: this.#savingBeforeStopMs,
+		});
 		this.#reconnects = new AppReconnects(ctx.storage, this.#tasks);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
 			reconnects: () => this.#reconnects.all(),
@@ -3391,7 +3414,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #jobOf(sent: ShellDispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
-		const response = await this.#instance.shell(path, { method });
+		const signal = AbortSignal.timeout(COMMAND_LOOKUP_MS);
+		const response = await this.#instance.shell(path, { method, signal });
 		if (response.status === 404) return null;
 		const job = response.ok ? readJob(await response.json()) : null;
 		if (!job || (sent.job && job.job !== sent.job)) throw new Error("Unconfirmed job state");
@@ -3536,7 +3560,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (kept?.bot !== bot || !this.#member(bot)) return null;
 		if (kept.awaited) return kept.awaited;
 		const seconds = Math.min(Math.max(wait, 0), 60);
-		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
+		const signal = AbortSignal.timeout(seconds * 1000 + COMMAND_LOOKUP_MS);
+		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`, { signal });
 		if (!response.ok) return null;
 		const read = readJob(await response.json().catch(() => null));
 		if (!read || read.job !== job) return null;
@@ -4026,7 +4051,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async lifetimeEnded(): Promise<void> {
-		await this.#stop("deadline");
+		if (await this.#extendLifetime()) return;
+		const ended = this.#ended;
+		try {
+			await this.#stop("deadline");
+		} catch (error) {
+			if (ended === this.#ended) await this.#setDeadline(Date.now() + STOP_AGAIN_MS);
+			throw error;
+		}
+	}
+
+	async #extendLifetime(): Promise<boolean> {
+		if (!this.#instance.running || this.#commandWaits.running().length === 0) return false;
+		const deadline = this.#lifetime.extend(Date.now());
+		if (deadline === null) return false;
+		await this.#setDeadline(deadline);
+		return true;
+	}
+
+	#setDeadline(at: number): Promise<unknown> {
+		this.deleteSchedules("lifetimeEnded");
+		return this.schedule(new Date(at), "lifetimeEnded");
 	}
 
 	override async onActivityExpired(): Promise<void> {
@@ -4240,8 +4285,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {
 				const left = Number(url.searchParams.get("in") ?? 0);
 				if (left > 0) {
-					this.deleteSchedules("lifetimeEnded");
-					await this.schedule(new Date(Date.now() + left * 1000), "lifetimeEnded");
+					await this.#setDeadline(Date.now() + left * 1000);
 				} else await this.lifetimeEnded();
 				return new Response(null, { status: 204 });
 			}
@@ -4511,6 +4555,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return {
 				computer: "stopped",
 				files: this.#filesBackups(),
+				...this.#whetherFilesUnsaved(),
 				...this.#whetherStarting(),
 			};
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
@@ -4525,8 +4570,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			network: this.#network(),
 			files: this.#filesBackups(),
 			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
+			...this.#whetherFilesUnsaved(),
 			...(await this.#whoseScreens()),
 		};
+	}
+
+	#whetherFilesUnsaved(): { filesUnsaved?: FilesUnsaved } {
+		const unsaved = this.ctx.storage.kv.get<FilesUnsaved>(FILES_UNSAVED);
+		const bots = unsaved?.bots.filter((bot) => this.#member(bot)) ?? [];
+		return unsaved && bots.length > 0 ? { filesUnsaved: { ...unsaved, bots } } : {};
 	}
 
 	#whetherStarting(): { starting?: true } {
@@ -4605,18 +4657,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		if (this.#instance.running) return { ...(await this.#status()), reused: true };
 
-		const lifetime = Number(this.env.COMPUTER_LIFETIME_SECONDS);
-		if (!Number.isFinite(lifetime) || lifetime <= 0) {
-			throw new Error("COMPUTER_LIFETIME_SECONDS must be a positive number");
-		}
+		const deadline = this.#lifetime.begin(Date.now());
 		const revision = this.#siteRevision();
 		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
 			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "filesRestore"]);
 			this.#forgetScreens();
 			await this.ctx.storage.put("instancePolicy", policy);
-			this.deleteSchedules("lifetimeEnded");
-			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
+			await this.#setDeadline(deadline);
 			try {
 				const before = this.#ended;
 				try {
@@ -4646,23 +4694,48 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #stop(reason: "orderly" | "saved" | "deadline" = "orderly"): Promise<ComputerStatus> {
 		if (this.#instance.running) {
-			if (reason === "orderly") await this.#backUpFiles();
+			const ended = this.#ended;
+			if (reason === "orderly") await this.#backUpFiles(await this.#savingTimeBeforeStop());
+			if (reason === "deadline") await this.#saveAtDeadline();
+			const stoppedMeanwhile = ended !== this.#ended;
+			if (stoppedMeanwhile) return this.#status();
 			await this.#instance.destroy();
 		}
 		await this.#forgetInstance();
 		return {
 			computer: "stopped",
 			files: this.#filesBackups(),
+			...this.#whetherFilesUnsaved(),
 		};
+	}
+
+	async #saveAtDeadline(): Promise<void> {
+		const ended = this.#ended;
+		const bots = await this.#backUpFiles(this.#lifetime.savingTimeLeft(Date.now()));
+		const { kv } = this.ctx.storage;
+		const hadFiles = kv.get<FilesRestore>("filesRestore") !== undefined;
+		if (ended !== this.#ended || !hadFiles) return;
+		if (bots.length === 0) kv.delete(FILES_UNSAVED);
+		else kv.put<FilesUnsaved>(FILES_UNSAVED, { stoppedAt: new Date().toISOString(), bots });
+	}
+
+	async #timeToDeadline(): Promise<number> {
+		const [deadline] = await this.listSchedules("lifetimeEnded");
+		return deadline ? deadline.time * 1000 - Date.now() : 0;
+	}
+
+	async #savingTimeBeforeStop(): Promise<number> {
+		return Math.min(this.#savingBeforeStopMs, await this.#timeToDeadline());
 	}
 
 	async #stopUnlessLosing(): Promise<ComputerStatus | { losing: StopLoss[] }> {
 		const before = await this.#losingToStop();
 		if (before.length) return { losing: before };
 		for (let pass = 1; pass <= BACKUPS_BEFORE_STOP; pass++) {
-			const saved = await this.#backUpFiles();
+			const unsaved = await this.#backUpFiles(await this.#savingTimeBeforeStop());
 			const losing = await this.#losingToStop();
-			if (!saved && this.#instance.running && !losing.includes("files")) losing.push("files");
+			if (unsaved.length > 0 && this.#instance.running && !losing.includes("files"))
+				losing.push("files");
 			if (losing.length) return { losing };
 		}
 		return this.#stop("saved");
@@ -4719,31 +4792,30 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return false;
 	}
 
-	async #backUpFiles(): Promise<boolean> {
+	async #backUpFiles(withinMs: number): Promise<string[]> {
 		const ended = this.#ended;
-		let everyFolderSaved = false;
-		const [deadline] = await this.listSchedules("lifetimeEnded");
-		if (!deadline) return false;
-		const remaining = deadline.time * 1000 - Date.now();
-		if (remaining <= 0) return false;
+		const unsaved = new Set(this.#members().map(({ id }) => id));
+		const stillUnsaved = () => [...unsaved].filter((id) => this.#member(id));
+		if (withinMs <= 0) return stillUnsaved();
 		const controller = new AbortController();
 		const { signal } = controller;
 		const saved = this.#files.then(async () => {
-			let failed = false;
-			for (const { id } of await this.members()) {
+			for (const { id } of this.#members()) {
 				if (signal.aborted || ended !== this.#ended || !this.#instance.running) return;
 				if (this.ctx.storage.kv.get<FilesRestore>("filesRestore") !== "restored") return;
-				await this.#backUpFolder(id, signal).catch((error: unknown) => {
-					failed = true;
+				try {
+					await this.#backUpFolder(id, signal);
+					unsaved.delete(id);
+				} catch (error) {
+					unsaved.add(id);
 					console.error(`The folder of ${id} wasn't backed up:`, error);
-				});
+				}
 			}
-			everyFolderSaved = !failed && !signal.aborted;
 		});
 		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
 		});
-		const timer = setTimeout(() => controller.abort(), remaining);
+		const timer = setTimeout(() => controller.abort(), withinMs);
 		try {
 			await Promise.race([
 				this.#files,
@@ -4754,7 +4826,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} finally {
 			clearTimeout(timer);
 		}
-		return everyFolderSaved;
+		return stillUnsaved();
 	}
 
 	async #backUpFolder(bot: string, signal: AbortSignal): Promise<void> {
@@ -4782,7 +4854,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async checkpointFiles(): Promise<void> {
 		if (!this.#instance.running) return;
-		await this.#backUpFiles();
+		await this.#backUpFiles(await this.#timeToDeadline());
 		if (this.#instance.running) await this.#scheduleCheckpoint();
 	}
 
@@ -5282,6 +5354,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #forgetInstance(): Promise<void> {
 		this.#ended++;
+		this.#lifetime.forget();
 		this.deleteSchedules("lifetimeEnded");
 		this.deleteSchedules("checkpointFiles");
 		await this.ctx.storage.delete([
