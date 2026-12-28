@@ -24,6 +24,7 @@ import { Route as DesignDeletionRouteImport } from './routes/design_.deletion'
 import { Route as DesignDeskRouteImport } from './routes/design_.desk'
 import { Route as DesignFilesRouteImport } from './routes/design_.files'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
+import { Route as DesignPrivateRepositoriesRouteImport } from './routes/design_.private-repositories'
 import { Route as DesignScreensRouteImport } from './routes/design_.screens'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignTasksRouteImport } from './routes/design_.tasks'
@@ -107,6 +108,12 @@ const DesignModelsRoute = DesignModelsRouteImport.update({
   path: '/design/models',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignPrivateRepositoriesRoute =
+  DesignPrivateRepositoriesRouteImport.update({
+    id: '/design_/private-repositories',
+    path: '/design/private-repositories',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const DesignScreensRoute = DesignScreensRouteImport.update({
   id: '/design_/screens',
   path: '/design/screens',
@@ -164,6 +171,7 @@ export interface FileRoutesByFullPath {
   '/design/desk': typeof DesignDeskRoute
   '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
@@ -187,6 +195,7 @@ export interface FileRoutesByTo {
   '/design/desk': typeof DesignDeskRoute
   '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
@@ -213,6 +222,7 @@ export interface FileRoutesById {
   '/design_/desk': typeof DesignDeskRoute
   '/design_/files': typeof DesignFilesRoute
   '/design_/models': typeof DesignModelsRoute
+  '/design_/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design_/screens': typeof DesignScreensRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/tasks': typeof DesignTasksRoute
@@ -240,6 +250,7 @@ export interface FileRouteTypes {
     | '/design/desk'
     | '/design/files'
     | '/design/models'
+    | '/design/private-repositories'
     | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
@@ -263,6 +274,7 @@ export interface FileRouteTypes {
     | '/design/desk'
     | '/design/files'
     | '/design/models'
+    | '/design/private-repositories'
     | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
@@ -288,6 +300,7 @@ export interface FileRouteTypes {
     | '/design_/desk'
     | '/design_/files'
     | '/design_/models'
+    | '/design_/private-repositories'
     | '/design_/screens'
     | '/design_/site-request'
     | '/design_/tasks'
@@ -313,6 +326,7 @@ export interface RootRouteChildren {
   DesignDeskRoute: typeof DesignDeskRoute
   DesignFilesRoute: typeof DesignFilesRoute
   DesignModelsRoute: typeof DesignModelsRoute
+  DesignPrivateRepositoriesRoute: typeof DesignPrivateRepositoriesRoute
   DesignScreensRoute: typeof DesignScreensRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignTasksRoute: typeof DesignTasksRoute
@@ -429,6 +443,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignModelsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/private-repositories': {
+      id: '/design_/private-repositories'
+      path: '/design/private-repositories'
+      fullPath: '/design/private-repositories'
+      preLoaderRoute: typeof DesignPrivateRepositoriesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/screens': {
       id: '/design_/screens'
       path: '/design/screens'
@@ -517,6 +538,7 @@ const rootRouteChildren: RootRouteChildren = {
   DesignDeskRoute: DesignDeskRoute,
   DesignFilesRoute: DesignFilesRoute,
   DesignModelsRoute: DesignModelsRoute,
+  DesignPrivateRepositoriesRoute: DesignPrivateRepositoriesRoute,
   DesignScreensRoute: DesignScreensRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignTasksRoute: DesignTasksRoute,

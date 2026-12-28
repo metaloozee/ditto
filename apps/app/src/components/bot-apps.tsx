@@ -22,7 +22,8 @@ const tellIfRefused = async (answer: Answered) => {
 	if (reason) refused(reason);
 };
 
-const repositories = (count: number) => (count === 1 ? "1 repository" : `${count} repositories`);
+export const repositories = (count: number, kind?: "private") =>
+	`${count} ${kind ? `${kind} ` : ""}${count === 1 ? "repository" : "repositories"}`;
 
 const split = ({ chosen, available, isCut }: RepositoryChoice) =>
 	typeof available === "string" || isCut
@@ -195,7 +196,11 @@ function AppSwitch({
 					open={choosing}
 					onOpenChange={setChoosing}
 					title={`${bot}’s repositories`}
-					description={`${bot} can use ${connection.app.name} only in the ones you choose. Changes apply right away.`}
+					description={
+						choice.hasPrivateCode
+							? `Every bot can read the private code ${bot} downloads from these.`
+							: undefined
+					}
 					actions={<Button onClick={() => setChoosing(false)}>Done</Button>}
 				>
 					<Repositories
@@ -256,7 +261,12 @@ function Repositories({
 							No longer available to {connection.who ?? "this account"}
 						</span>
 					</span>
-					<Button size="sm" variant="outline" onClick={() => onChange(name, false)}>
+					<Button
+						size="sm"
+						variant="outline"
+						className="max-md:h-11"
+						onClick={() => onChange(name, false)}
+					>
 						Remove<span className="sr-only"> {name}</span>
 					</Button>
 				</div>
