@@ -56,6 +56,19 @@ interface IncludedAsk {
 }
 
 const MAY_REFUSE_THE_OPERATOR = [401, 402, 403];
+const REFUSES_BEFORE_ANY_WORK = [
+	...MAY_REFUSE_THE_OPERATOR,
+	400,
+	404,
+	405,
+	410,
+	413,
+	415,
+	422,
+	429,
+];
+
+const showsNoWorkRan = (status: number) => status < 400 || REFUSES_BEFORE_ANY_WORK.includes(status);
 
 const includedUnavailable = () =>
 	Response.json({ error: { message: "The included model isn't available" } }, { status: 503 });
@@ -103,7 +116,8 @@ export class IncludedRequests {
 	async #ask(asked: CompletionRequest, ask: IncludedAsk): Promise<Response> {
 		const source = this.#host.source();
 		const model = source?.models.find(({ id }) => id === asked.model);
-		if (!source || !model) return includedUnavailable();
+		const send = source && this.#senderTo(source, ask.session);
+		if (!send || !model) return includedUnavailable();
 		const longestAnswer = ask.isProbe
 			? Math.min(LONGEST_PROBE_ANSWER, model.maxTokens)
 			: model.maxTokens;
@@ -124,13 +138,7 @@ export class IncludedRequests {
 		}
 		let response: Response;
 		try {
-			response = await answerOrAbort(
-				() =>
-					source.through === "workers-ai"
-						? this.#askWorkersAi(request, signal, ask.session)
-						: this.#askOperatorsProvider(source, request, signal),
-				signal,
-			);
+			response = await answerOrAbort(() => send(request, signal), signal);
 		} catch (error) {
 			this.#settle(askId);
 			if (source.through === "workers-ai") throw error;
@@ -138,8 +146,13 @@ export class IncludedRequests {
 			return includedUnavailable();
 		}
 		if (response.ok) return this.#counted(response, askId, model);
-		this.#settle(askId, 0);
 		const { status } = response;
+		this.#settle(askId, showsNoWorkRan(status) ? 0 : undefined);
+		if (source.through === "workers-ai" && status === 410) {
+			this.#host.retired(model.id);
+			await response.body?.cancel();
+			return includedUnavailable();
+		}
 		if (!MAY_REFUSE_THE_OPERATOR.includes(status)) return response;
 		await response.body?.cancel();
 		if (!ask.isProbe && (await this.probe(request.model)).ok) {
@@ -191,13 +204,24 @@ export class IncludedRequests {
 		return new Response(readable, { status, headers });
 	}
 
+	#senderTo(
+		source: IncludedSource,
+		session?: string,
+	): ((request: IncludedRequest, signal: AbortSignal) => Promise<Response>) | undefined {
+		if (source.through === "provider") {
+			return (request, signal) => this.#askOperatorsProvider(source, request, signal);
+		}
+		const { AI } = this.#host.env;
+		return AI && ((request, signal) => this.#askWorkersAi(AI, request, signal, session));
+	}
+
 	async #askWorkersAi(
-		{ model, body }: IncludedRequest,
+		ai: NonNullable<AuthEnv["AI"]>,
+		{ body }: IncludedRequest,
 		signal: AbortSignal,
 		session?: string,
 	): Promise<Response> {
-		if (!this.#host.env.AI) return includedUnavailable();
-		const response = await createAiBindingFetch(this.#host.env.AI)(
+		return createAiBindingFetch(ai)(
 			`https://workers-binding.ai/ai-gateway/gateways/${this.#host.env.AI_GATEWAY_ID}/workers-ai/v1/chat/completions`,
 			{
 				method: "POST",
@@ -210,10 +234,6 @@ export class IncludedRequests {
 				body,
 			},
 		);
-		if (response.status !== 410) return response;
-		await response.body?.cancel();
-		this.#host.retired(model);
-		return includedUnavailable();
 	}
 
 	async #askOperatorsProvider(

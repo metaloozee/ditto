@@ -341,6 +341,9 @@ describe("an included model the operator removed", () => {
 			.waitFor();
 		await expect(modelAccessView(context)).resolves.not.toHaveProperty("included");
 		await expect(turnsOf(context, workspaceId, botId)).resolves.toHaveLength(1);
+		expect(JSON.parse(await stored(context))).toMatchObject({
+			"included:spending": { spent: 0, held: {} },
+		});
 	}, 60_000);
 });
 
@@ -653,10 +656,53 @@ describe("an included answer that never says what it used", () => {
 		await answered;
 	}, 60_000);
 
-	it("counts nothing when the provider refused the request", async () => {
+	it.each([408, 502, 504])(
+		"counts in full, once, when a gateway gives up with a %s",
+		async (status) => {
+			const { context, workspaceId, botId } = await ownerOnLarge();
+			await failNextOpenCodeRequest(OPERATOR_KEY, { status });
+			await post(context, workspaceId, botId, "Write the brief.");
+			await counted(context);
+		},
+	);
+
+	it("counts little for each probe of an outage, and probes an hour apart in the end", async () => {
+		const MOST_A_PROBE_COUNTS = 1_200;
 		const { context, workspaceId, botId } = await ownerOnLarge();
-		await failNextOpenCodeRequest(OPERATOR_KEY, { status: 400 });
+		await failOperator({ status: 503 });
 		await post(context, workspaceId, botId, "Write the brief.");
-		await expect(includedMonth(context)).resolves.toMatchObject({ used: 0 });
-	});
+		const outage = async () => ({
+			sent: (await requestsWith(OPERATOR_KEY)).length,
+			used: (await includedMonth(context)).used,
+		});
+		const before = await outage();
+		expect(before.used).toBeGreaterThan(LONGEST_LARGE_ANSWER);
+		await expect
+			.poll(
+				async () => {
+					await context.request.post("/api/models/included/check");
+					const { [`fault:included:${LARGE}`]: fault } = JSON.parse(
+						await stored(context),
+					) as Record<string, { probeAt: number }>;
+					return Math.round(((fault?.probeAt ?? 0) - Date.now()) / 60_000);
+				},
+				{ timeout: 30_000 },
+			)
+			.toBe(60);
+		const after = await outage();
+		const probes = after.sent - before.sent;
+		expect(probes).toBeGreaterThan(5);
+		expect(after.used).toBeGreaterThan(before.used);
+		expect(after.used - before.used).toBeLessThan((probes + 1) * MOST_A_PROBE_COUNTS);
+	}, 60_000);
+
+	it.each([400, 404])(
+		"counts nothing when the provider refused the request with a %s",
+		async (status) => {
+			const { context, workspaceId, botId } = await ownerOnLarge();
+			await failNextOpenCodeRequest(OPERATOR_KEY, { status });
+			await post(context, workspaceId, botId, "Write the brief.");
+			await expect(includedMonth(context)).resolves.toMatchObject({ used: 0 });
+		},
+	);
 });

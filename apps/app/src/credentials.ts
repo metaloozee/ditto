@@ -128,10 +128,18 @@ const includedIn = (source: string) =>
 
 const PROBE_BASE_MS = 1000;
 const PROBE_MAX_MS = 5 * 60_000;
+const COUNTED_PROBE_MAX_MS = 60 * 60_000;
 
-function nextProbe(attempt: number, resetsAt?: string, now = Date.now()): number {
-	const backoff = Math.min(PROBE_BASE_MS * 2 ** attempt, PROBE_MAX_MS);
-	return Math.max(now + backoff, resetsAt ? Date.parse(resetsAt) : 0);
+const probesMayCount = (source: string, { state }: Fault) =>
+	includedIn(source) !== undefined && state === "Unavailable";
+
+const nextTry = (attempt: number, longest = PROBE_MAX_MS) =>
+	Date.now() + Math.min(PROBE_BASE_MS * 2 ** attempt, longest);
+
+function nextProbe(source: string, stored: StoredFault): number {
+	const { attempt, resetsAt } = stored;
+	const at = nextTry(attempt, probesMayCount(source, stored) ? COUNTED_PROBE_MAX_MS : undefined);
+	return Math.max(at, resetsAt ? Date.parse(resetsAt) : 0);
 }
 
 const noFault = (model: string, attempt: number): StoredFault => ({
@@ -349,7 +357,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			kv.put<OwedWakes>(OWED_WAKES, others);
 			return;
 		}
-		const again = { id, attempt: attempt + 1, at: nextProbe(attempt) };
+		const again = { id, attempt: attempt + 1, at: nextTry(attempt) };
 		kv.put<OwedWakes>(OWED_WAKES, { ...others, [botId]: again });
 		await this.#schedule().catch((error: unknown) =>
 			console.error("A bot is woken again at the alarm set before:", error),
@@ -872,7 +880,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			const attempt = recovery ? recovery.attempt + 1 : 0;
 			const stored = withFault(known ?? noFault(pair.model, attempt), news?.fault);
 			if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
-			if (!known) stored.probeAt = nextProbe(stored.attempt, stored.resetsAt);
+			if (!known) stored.probeAt = nextProbe(source, stored);
 			if (keep) kv.put<StoredFault>(faultKey(source), stored);
 			if (keep && news) kv.put(heardKey(source), news.at);
 			return bare(stored);
@@ -989,7 +997,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (outcome && outcome.state !== latest.state) delete latest.resetsAt;
 		if (outcome) Object.assign(latest, outcome);
 		latest.attempt += 1;
-		latest.probeAt = nextProbe(latest.attempt, latest.resetsAt);
+		latest.probeAt = nextProbe(source, latest);
 		kv.put(faultKey(source), latest);
 		return latest.state;
 	}

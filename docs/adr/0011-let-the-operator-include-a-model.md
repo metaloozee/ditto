@@ -26,7 +26,8 @@ The first version offered one Workers AI model and set no spending limit "while 
 ## Consequences
 
 - Since bots can read private apps (#149), the gateway keeps no logs, because a log holds request and response bodies. Ditto therefore counts usage itself, and stores no message text with it.
-- An answer that was cut off or reported no usage counts at its reserved cost. Near a limit, owners can be stopped a little early, never late. The deployment stops early by up to one request at its dearest.
+- An answer that was cut off or reported no usage counts at its reserved cost. So does a 408, a 5xx or no answer at all, because the model may have worked before a gateway gave up. Only a redirect or a clear refusal, such as a 400 or a 429, counts nothing. Near a limit, owners can be stopped a little early, never late. The deployment stops early by up to one request at its dearest.
+- An outage therefore counts: each request it interrupts once in full, and then only probes, which are small and allow 256 tokens of answer. While an included model is unavailable, the wait between its probes doubles up to an hour, not five minutes, which makes about 35 on the first day and 24 on each later one. At $0.30 and $1.20 per million input and output tokens, the first day adds about 2 cents, and at $5 and $25 about 43. The cost is that a reply can wait up to an hour after a long outage, unless its owner checks. If probes pass while replies still fail, each waiting reply counts in full at every try, on the same schedule.
 - The operator has to give prices for the models they include. A wrong price makes the limit wrong.
 - Leaving a limit out means there is none. Without the deployment's, a hosted operator's bill is bounded only by who they let sign in.
 - An operator who sets the deployment's limit in the middle of a month counts what an account spent before from the next time that account uses Ditto.
