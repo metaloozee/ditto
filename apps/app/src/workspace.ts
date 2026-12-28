@@ -60,7 +60,13 @@ import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
-import { type GitAnswer, type GitAsk, passGitRequest, PRIVATE_GIT_HOST } from "./private-git.ts";
+import {
+	type GitAnswer,
+	type GitAsk,
+	INTERCEPTED_ADDRESS,
+	passGitRequest,
+	PRIVATE_GIT_HOST,
+} from "./private-git.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -5794,15 +5800,22 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 }
 
+const passGitToGitHub = (
+	request: Request,
+	_env: unknown,
+	{ containerId }: { containerId: string },
+) => {
+	const { WORKSPACE } = deployment;
+	const workspace = WORKSPACE.get(WORKSPACE.idFromString(containerId));
+	return passGitRequest(request, {
+		open: (ask) => workspace.openGit(ask),
+		github: gitHubWeb(deployment),
+	});
+};
+
 if (hasGitHubApp(deployment)) {
 	Workspace.outboundByHost = {
-		[PRIVATE_GIT_HOST]: (request, _env, { containerId }) => {
-			const { WORKSPACE } = deployment;
-			const workspace = WORKSPACE.get(WORKSPACE.idFromString(containerId));
-			return passGitRequest(request, {
-				open: (ask) => workspace.openGit(ask),
-				github: gitHubWeb(deployment),
-			});
-		},
+		[PRIVATE_GIT_HOST]: passGitToGitHub,
+		[INTERCEPTED_ADDRESS]: passGitToGitHub,
 	};
 }
