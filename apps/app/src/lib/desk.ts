@@ -24,7 +24,14 @@ const frameSchema = z.object({
 	requests: z.array(z.object({ approval: approvalSchema, ...subject })),
 	sites: z.array(z.object({ site: siteRequestSchema, ...subject })),
 	tasks: z.array(taskViewSchema),
-	actions: z.array(z.object({ action: actionSchema, bot: z.string(), ...subject })),
+	actions: z.array(
+		z.object({
+			action: actionSchema,
+			bot: z.string(),
+			isOver: z.optional(z.boolean()),
+			...subject,
+		}),
+	),
 	reconnects: z.array(z.object({ request: reconnectSchema, ...subject })),
 	activity: z.optional(z.record(z.string(), activitySchema)),
 	deleted: z.optional(z.array(memberSchema)),

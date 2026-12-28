@@ -342,6 +342,7 @@ export interface DeskReconnect extends DeskSubject {
 export interface DeskAction extends DeskSubject {
 	action: TaskAction;
 	bot: string;
+	isOver?: boolean;
 }
 
 interface RuleTargets {

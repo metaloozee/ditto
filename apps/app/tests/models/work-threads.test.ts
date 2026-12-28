@@ -768,6 +768,24 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 		expect(await requests()).toEqual([...SENT_ONCE, ...SENT_ONCE]);
 	}, 60_000);
 
+	it("keeps a change whose answer was lost on its page once it is stopped", async () => {
+		const signedIn = await withGitHub();
+		await answering({ [COMMENT]: [{ drops: true }] });
+		const { thread, asked } = await asks(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked);
+		await poll(() => standing(signedIn)).toEqual(["uncertain"]);
+		await comesTo(signedIn, thread, "paused");
+		await stops(signedIn, thread);
+		await poll(() => standing(signedIn)).toEqual(["cancelled"]);
+		const page = await signedIn.context.newPage();
+		await open(page, `/?workThread=${thread.id}`);
+		const opened = page.getByRole("region", { name: `Thread: ${TITLE}` });
+		await opened.getByText("Nobody answered in time, so it wasn’t tried again").waitFor();
+		expect(await opened.getByRole("button", { name: "Try once more" }).count()).toBe(0);
+		await page.getByRole("button", { name: "Desk, Nothing waiting" }).waitFor();
+	}, 60_000);
+
 	it("goes on after the owner signs in to the app again", async () => {
 		const signedIn = await withGitHub();
 		const { context, workspaceId, accountId } = signedIn;

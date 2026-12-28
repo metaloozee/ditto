@@ -137,10 +137,11 @@ export class DeskFeed {
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
 				site.host,
 		}));
-		const actions = lost.map(({ bot, action }): DeskAction => ({
+		const actions = lost.map(({ bot, action, isOver }): DeskAction => ({
 			bot: botBehind(bot),
 			...threadOf(bot),
 			action,
+			isOver,
 			title:
 				taskTitle(action.task) ?? this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
 		}));

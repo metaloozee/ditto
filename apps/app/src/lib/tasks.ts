@@ -5,6 +5,7 @@ import {
 	type ActionApproval,
 	type AnsweredVia,
 	answeredViaSchema,
+	type DeskAction,
 	type TaskAction,
 	type TaskState,
 	type TaskView,
@@ -251,7 +252,7 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-export function uncertainActionOf(action: TaskAction): UncertainAction {
+function uncertainActionOf(action: TaskAction): UncertainAction {
 	const time = timeOf(action.sentAt);
 	switch (action.kind) {
 		case "shell":
@@ -306,13 +307,16 @@ export const uncertainChangeOf = (
 		status,
 	};
 
+const asLeft = (uncertain: UncertainAction, isOver: boolean): UncertainAction =>
+	isOver && uncertain.status === "waiting" ? { ...uncertain, status: "expired" } : uncertain;
+
+export const uncertainOutsideTask = ({ action, isOver = false }: DeskAction): UncertainAction =>
+	asLeft(uncertainActionOf(action), isOver);
+
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
-	const uncertain = uncertainActionOf(action);
-	const expired = uncertain.status === "waiting" && task && isOver(shown(task));
 	return {
-		...uncertain,
-		...(expired ? { status: "expired" as const } : {}),
+		...asLeft(uncertainActionOf(action), task !== undefined && isOver(shown(task))),
 		...(unsettledIn(view)?.id === action.id ? { awaited: true as const } : {}),
 	};
 }

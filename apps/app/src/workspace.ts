@@ -1317,13 +1317,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
 			actionsOutsideTasks: () =>
-				this.#dispatches
-					.uncertain()
-					.filter(({ bot, task: id }) => {
-						const task = this.#tasks.get(id);
-						return this.#worker(bot) && (!task || (task.workThread && !isFinal(task)));
-					})
-					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
+				this.#dispatches.uncertain().flatMap((sent) => {
+					const task = this.#tasks.get(sent.task);
+					if (!this.#worker(sent.bot) || (task && !task.workThread)) return [];
+					const isOver = task !== undefined && isFinal(task);
+					return [{ bot: sent.bot, action: effectOf(sent), ...(isOver && { isOver }) }];
+				}),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
 			botBehind: (worker) => this.#botBehind(worker),
