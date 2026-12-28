@@ -91,6 +91,42 @@ it("finds a workflow file in any commit, also one that was put back", () => {
 	expect(git("status", "--porcelain")).toBe("");
 });
 
+it("finds a workflow file that only a merge commit changed, or that a merge dropped again", () => {
+	const { base, commit, git, inspect } = clone();
+	const found = { workflowFiles: [".github/workflows/ci.yml"] };
+	const mergedWith = (...how: string[]) => {
+		git("checkout", "-q", "-B", "side", base);
+		commit({ "side.txt": "s\n" });
+		git("checkout", "-q", "-B", "fix", base);
+		commit({ "mine.txt": "m\n" });
+		git("merge", "-q", "--no-commit", "--no-ff", ...how, "side");
+	};
+	mergedWith();
+	expect(inspect()).toHaveProperty("files");
+	const merge = commit({ ".github/workflows/ci.yml": "on: pull_request\n" }, "merge");
+	expect(git("show", "-s", "--format=%P", merge).split(" ")).toHaveLength(2);
+	expect(inspect()).toEqual({ ...found, commit: merge });
+
+	git("checkout", "-q", "-B", "side", base);
+	commit({ ".github/workflows/ci.yml": "on: pull_request\n" });
+	git("checkout", "-q", "-B", "fix", base);
+	commit({ "mine.txt": "m\n" });
+	git("merge", "-q", "--no-edit", "-s", "ours", "side");
+	expect(inspect()).toEqual({ ...found, commit: git("rev-parse", "HEAD") });
+});
+
+it("isn't told by the clone's own files that a branch builds on what it replaces", () => {
+	const { base, home, commit, git, inspect } = clone();
+	const pushed = commit({ "a.txt": "pushed\n" });
+	git("checkout", "-q", "-B", "fix", base);
+	const rewritten = commit({ "a.txt": "rewritten\n" });
+	writeFileSync(path.join(home, "web/.git/info/grafts"), `${rewritten} ${pushed}\n`);
+	git("merge-base", "--is-ancestor", pushed, rewritten);
+	expect(inspect({ branchCommit: pushed })).toEqual({
+		problem: expect.stringContaining("never force-pushes"),
+	});
+});
+
 it("says what is missing before anyone is asked", () => {
 	const { commit, git, inspect, run, inspected } = clone();
 	const problem = (text: string) => ({ problem: expect.stringContaining(text) });

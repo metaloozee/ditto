@@ -57,9 +57,9 @@ const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 const addressOf = (repository: string) => `http://${PRIVATE_GIT_HOST}/${repository}.git`;
 
-const IGNORING_THE_CLONES_HOOKS =
-	"/usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0";
-const ENVIRONMENT = "GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0";
+const IGNORING_THE_CLONES_HOOKS_AND_GRAPH =
+	"/usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.commitGraph=false -c gc.auto=0";
+const ENVIRONMENT = "GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null GIT_TERMINAL_PROMPT=0";
 const WORKFLOWS = ".github/workflows";
 const END = "end";
 const FILES_NEXT = "--";
@@ -78,14 +78,14 @@ export const inspectionCommand = ({
 	branchCommit,
 }: Inspected): string =>
 	`cd -- ${quoted(`./${folder}`)} 2>/dev/null || { printf no-folder; exit; }
-g() { ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS} "$@" 2>/dev/null; }
+g() { ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS_AND_GRAPH} "$@" 2>/dev/null; }
 b=${intoCommit}
 c=$(g rev-parse -q --verify 'HEAD^{commit}') || { printf no-commit; exit; }
 g cat-file -e "$b^{commit}" || g fetch -q --no-tags ${addressOf(repository)} "$b"
 f=$(g merge-base "$b" "$c") || { printf no-base; exit; }
 ${branchCommit ? `g merge-base --is-ancestor ${branchCommit} "$c" || { printf not-forward; exit; }\n` : ""}s=$(printf '%s\\n' "$c" "^$b" | g pack-objects --revs --thin --stdout -q | wc -c)
 printf 'ok\\0%s\\0%s\\0' "$c" "$s"
-g log -z --format= --name-only --no-renames "$b..$c" -- ${WORKFLOWS}
+g log -z -c --full-history --format= --name-only --no-renames "$b..$c" -- ${WORKFLOWS}
 printf '\\0${FILES_NEXT}\\0'
 g diff -z --numstat --no-renames --no-ext-diff --no-textconv "$f" "$c"
 printf ${END}`;
@@ -117,7 +117,14 @@ export function readInspection(output: string, isCut: boolean): Inspection {
 	}
 	if (!isCommit(commit)) return { problem: "The commit couldn't be read. Try again." };
 	const split = rest.indexOf(FILES_NEXT);
-	const touched = split < 0 ? rest : rest.slice(0, split);
+	const inCommits = split < 0 ? rest : rest.slice(0, split);
+	const files = (split < 0 ? [] : rest.slice(split + 1)).flatMap((line): ChangedFile[] => {
+		const [, added, removed, path] = CHANGED_FILE.exec(line) ?? [];
+		return added && removed && path
+			? [{ path, added: linesIn(added), removed: linesIn(removed) }]
+			: [];
+	});
+	const touched = [...inCommits, ...files.map(({ path }) => path)];
 	const workflowFiles = [
 		...new Set(touched.filter((path) => path.startsWith(`${WORKFLOWS}/`))),
 	].sort();
@@ -128,12 +135,6 @@ export function readInspection(output: string, isCut: boolean): Inspection {
 				"It changes more files than the owner can be shown. Split the work into smaller pull requests. The commits are still in the folder.",
 		};
 	}
-	const files = rest.slice(split + 1, -1).flatMap((line): ChangedFile[] => {
-		const [, added, removed, path] = CHANGED_FILE.exec(line) ?? [];
-		return added && removed && path
-			? [{ path, added: linesIn(added), removed: linesIn(removed) }]
-			: [];
-	});
 	if (files.length === 0) {
 		return {
 			problem: "The commit changes no files against the default branch. Commit your work first.",
@@ -154,13 +155,13 @@ export const patchCommand = (
 	commit: string,
 	branch: string,
 ): string =>
-	`home=$PWD; cd -- ${quoted(`./${folder}`)} && ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS} format-patch --no-ext-diff --stdout ${intoCommit}..${commit} > "$home/${patchName(branch)}"`;
+	`home=$PWD; cd -- ${quoted(`./${folder}`)} && ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS_AND_GRAPH} format-patch --no-ext-diff --stdout ${intoCommit}..${commit} > "$home/${patchName(branch)}"`;
 
 export const pushCommand = (
 	folder: string,
 	{ repository, commit, branch }: Pick<ProposedPush, "repository" | "commit" | "branch">,
 ): string =>
-	`cd -- ${quoted(`./${folder}`)} && ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS} -c push.followTags=false push --porcelain --no-verify --no-signed --recurse-submodules=no ${addressOf(repository)} ${commit}:${refOf(branch)} 2>&1`;
+	`cd -- ${quoted(`./${folder}`)} && ${ENVIRONMENT} ${IGNORING_THE_CLONES_HOOKS_AND_GRAPH} -c push.followTags=false push --porcelain --no-verify --no-signed --recurse-submodules=no ${addressOf(repository)} ${commit}:${refOf(branch)} 2>&1`;
 
 const SAID = 1_000;
 
