@@ -1200,6 +1200,36 @@ describe("work threads on the owner's page (#194)", () => {
 		await opened(page).waitFor();
 	}, 90_000);
 
+	it("makes way for the computer, the Desk and another bot", async () => {
+		const signedIn = await setUp();
+		await addSpecialist(signedIn.context, signedIn.workspaceId, "Writer");
+		await handedOn(signedIn);
+		const page = await visits(signedIn);
+		const isClosed = async () => {
+			await opened(page).waitFor({ state: "detached" });
+			expect(new URL(page.url()).searchParams.has("workThread")).toBe(false);
+		};
+		const bots = page.locator('[data-slot="sidebar"]');
+		for (const leave of [
+			() => page.getByRole("button", { name: "Desk, Nothing waiting" }).click(),
+			() => bots.getByRole("button", { name: "Writer" }).first().click(),
+		]) {
+			await door(page).click();
+			await opened(page).waitFor();
+			await leave();
+			await isClosed();
+			await bots.getByRole("link", { name: /Ditto/ }).first().click();
+		}
+		await door(page).click();
+		await opened(page).waitFor();
+		await page
+			.getByRole("button", { name: /computer/i })
+			.first()
+			.click();
+		await page.getByRole("complementary", { name: "Computer" }).waitFor();
+		await isClosed();
+	}, 90_000);
+
 	it("isn't there for another account, neither its page nor its API", async () => {
 		const signedIn = await setUp();
 		const { thread } = await held(signedIn, TITLE);
