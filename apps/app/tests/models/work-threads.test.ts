@@ -503,6 +503,38 @@ describe("a work thread (#193)", () => {
 		]);
 	}, 60_000);
 
+	it("is told again when the turn that heard of it was stopped for another thread", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await says(signedIn, "Ditto", "Busy.", true);
+		const busy = post(context, workspaceId, botId, "Plan my day");
+		await poll(async () => (await turns(signedIn, botId)).length).toBe(1);
+		const inbox = async () => (await botStored(context, workspaceId, botId)).inbox;
+		await works(signedIn, "They answer mail.");
+		const finished = await started(signedIn, botId, "Look at Acme");
+		await poll(inbox).toHaveLength(1);
+		await works(signedIn, "");
+		const quiet = await started(signedIn, botId, "Look at Bolt");
+		await poll(inbox).toHaveLength(2);
+
+		await says(signedIn, "Ditto", "Reading both.", true);
+		await releaseWorkersAiTurn(accountId);
+		await busy;
+		await poll(async () => (await turns(signedIn, botId)).at(-1)).toMatchObject({
+			status: "running",
+			joined: [{ task: quiet.id }],
+		});
+		await says(signedIn, "Ditto", "Bolt's thread stopped.");
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${finished.id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(async () => (await replied(signedIn, botId)).at(-1)).toEqual([
+			"completed",
+			"Bolt's thread stopped.",
+		]);
+		expect((await turns(signedIn, botId)).at(-1)?.result).toMatchObject({ task: quiet.id });
+		expect(await standing(signedIn)).toEqual(["cancelled", "stalled"]);
+	}, 60_000);
+
 	it("ends with its bot, and leaves nothing of what it said", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;

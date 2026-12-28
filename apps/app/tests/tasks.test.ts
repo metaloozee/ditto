@@ -1180,6 +1180,29 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			);
 		});
 
+		it("tell their bot again what a turn that ended unread held", () => {
+			const workspace = new Workspace();
+			const { tasks } = workspace;
+			const [stalled, finished] = [start(workspace), start(workspace)];
+			workspace.end(beginIn(workspace, stalled), "");
+			workspace.end(beginIn(workspace, finished), "Acme");
+			const told = (id: string) =>
+				workspace.dueToBots().filter(({ kind, task }) => kind === "result" && task === id);
+			for (const id of [stalled, finished]) {
+				deliverAll(workspace);
+				const first = workspace.turns("received").find(({ checks }) => checks === id);
+				if (!first) throw new Error(`Nothing told of ${id}`);
+				tasks.endedUnread("ada", first.id);
+				workspace.expectNoChange(() => tasks.endedUnread("ada", first.id));
+				const [again] = told(id);
+				expect(again?.id).not.toBe(first.id);
+				expect(tasks.returned(first.id, id)).toBeUndefined();
+				expect(tasks.returned(again?.id ?? "", id)).toBeDefined();
+			}
+			expect(tasks.get(stalled)?.state).toBe("stalled");
+			expect(tasks.get(finished)?.waitsFor).toEqual({ kind: "check" });
+		});
+
 		it("say they start again until they work, and which turn told of a failure", () => {
 			const workspace = new Workspace();
 			const id = start(workspace);

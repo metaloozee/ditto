@@ -2141,6 +2141,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
 		if (waiting.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(turn.id));
 		if (askedOwnerForApps(stopped)) await this.#upkeep(this.#tellTurnOverLater(turn.id));
+		if (turn.joined) await this.#upkeep(this.#tellEnd(turn.id, Date.now() + CARRY_ON_BUSY_MS));
 		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
 		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 			await this.ctx.storage.delete("unfinished");
@@ -2348,8 +2349,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const text = turn.proposed ?? (turn.status === "completed" ? turn.reply : undefined);
 		try {
 			const workspace = await this.#workspace();
+			const wasRead = turn.status === "completed" || !this.#isWithdrawn(turnId);
 			for (const { id: delivery } of turn.joined ?? []) {
-				await workspace?.endedWithoutResult(this.#botId, delivery, appsReadIn(turn));
+				if (!wasRead) await workspace?.endedUnread(this.#botId, delivery);
+				else await workspace?.endedWithoutResult(this.#botId, delivery, appsReadIn(turn));
 			}
 			if (text === undefined || !turn.assignment)
 				await workspace?.endedWithoutResult(this.#botId, turnId, appsReadIn(turn));

@@ -2668,6 +2668,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#deliverAfter(() => this.#tasks.endedWithoutResult(bot, turn, read));
 	}
 
+	async endedUnread(bot: string, turn: string): Promise<void> {
+		if (!this.#worker(bot)) return;
+		await this.#deliverAfter(() => this.#tasks.endedUnread(bot, turn));
+	}
+
 	async readResultFile(
 		bot: string,
 		turn: string,

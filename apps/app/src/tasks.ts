@@ -894,6 +894,22 @@ export class Tasks {
 		});
 	}
 
+	endedUnread(bot: string, turn: string): void {
+		if (this.#hasEnded(turn)) return;
+		const id = this.#storage.kv.get<string>(`taskWoke:${turn}`);
+		const task = id && this.#kept(id);
+		if (!task || task.requester.id !== bot) return;
+		this.#storage.transactionSync(() => {
+			this.#checkEnded(bot, turn);
+			this.#end(turn);
+			if (isProposed(task) && task.result?.delivery === turn) this.#sendResult(task.id);
+			else if (hasStopped(task) && task.alert === turn) {
+				const alert = this.#toRequester(task);
+				this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert });
+			}
+		});
+	}
+
 	#stall(task: Kept): void {
 		if (task.state === "stalled") return;
 		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert: this.#toRequester(task) });

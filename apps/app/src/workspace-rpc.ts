@@ -1021,6 +1021,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	threadPostReleased(bot: string, post: string): Promise<void>;
 	endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void>;
+	endedUnread(bot: string, turn: string): Promise<void>;
 	readResultFile(
 		bot: string,
 		turn: string,
