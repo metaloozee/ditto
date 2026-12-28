@@ -1194,20 +1194,19 @@ describe("the work threads preview", () => {
 			.toBe(true);
 	});
 
-	it("queues the owner's message, says when the thread read it, and gives back what Stop left unread", async () => {
+	it("says when the thread read the owner's message, and gives back what Stop left unread", async () => {
 		const page = await preview("working");
 		await door(page, CHECKOUT).click();
 		const thread = opened(page, CHECKOUT);
 		const field = thread.getByRole("textbox", { name: "Message this thread" });
 		await field.fill(OWNER_MESSAGE);
-		await field.press("Enter");
-		await thread.getByText("Queued").waitFor();
-		await thread.getByRole("button", { name: "Steer now" }).click();
+		await field.press("Control+Enter");
 		await thread.getByText("Steered · the thread read it mid-reply").waitFor();
 
 		await field.fill(LATER);
 		await field.press("Enter");
 		await thread.getByText("Queued").waitFor();
+		expect(await thread.getByRole("button", { name: "Steer now" }).count()).toBe(0);
 		await thread.getByRole("button", { name: "Stop" }).click();
 		await page.getByRole("button", { name: "Stop thread" }).click();
 		await expect
