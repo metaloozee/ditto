@@ -124,9 +124,17 @@ export type UnrevokedApp = Pick<AppConnection, "id" | "app" | "who"> & {
 	why: WhyUnrevoked;
 };
 
+export const CODE_PROBLEMS = ["cancelled", "failed", "requested", "other-account"] as const;
+
+export type CodeProblem = (typeof CODE_PROBLEMS)[number];
+
+export const CODE_RETURNS = ["added", ...CODE_PROBLEMS] as const;
+
+export type CodeReturn = (typeof CODE_RETURNS)[number];
+
 export type PrivateCode =
-	| { state: "absent"; problem?: "cancelled" | "failed" | "removed" }
-	| { state: "added"; repositories: number; problem?: "cancelled" | "failed" }
+	| { state: "absent"; problem?: CodeProblem | "removed" }
+	| { state: "added"; repositories: number; problem?: CodeProblem }
 	| { state: "not-set-up" };
 
 export interface RepositoryChoice {
@@ -233,6 +241,7 @@ export const withAccess = (
 	connected: readonly ConnectedApp[],
 	access: readonly BotAppAccess[],
 	bot: string,
+	hasPrivateCode = false,
 ): BotApp[] =>
 	withBots(connected, access, []).map((connection) => {
 		const own = access.find((each) => each.bot === bot && each.connection === connection.id);
@@ -240,7 +249,11 @@ export const withAccess = (
 			connection,
 			on: own?.on ?? false,
 			...(connection.app.hasRepositories && {
-				repositories: { chosen: own?.repositories ?? [], available: "loading" },
+				repositories: {
+					chosen: own?.repositories ?? [],
+					available: "loading",
+					...(hasPrivateCode && connection.app.id === "github" && { hasPrivateCode }),
+				},
 			}),
 		};
 	});

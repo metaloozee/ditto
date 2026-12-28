@@ -262,6 +262,12 @@ export class AppConnections {
 			}));
 	}
 
+	accountsOf(appId: string): { id: string; userId?: string }[] {
+		return this.#connections().flatMap(({ id, app, providerUser }) =>
+			app.id === appId ? [{ id, ...(providerUser && { userId: providerUser.id }) }] : [],
+		);
+	}
+
 	unrevoked(): UnrevokedApp[] {
 		return this.#ended().flatMap(([key, ended]) => {
 			const why = whyUnrevoked(ended);

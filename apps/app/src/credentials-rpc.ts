@@ -6,6 +6,8 @@ import type {
 	ConnectReturn,
 	Disconnected,
 	OfferedApps,
+	CodeProblem,
+	PrivateCode,
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
@@ -25,6 +27,7 @@ import type {
 } from "./lib/model-connections.ts";
 import type { LimitScope } from "./lib/spending.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
+import type { GitRefusal } from "./private-git.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
 export interface ModelAccessView {
@@ -112,6 +115,21 @@ export interface ListedRepositories {
 
 export type AppRepositories = ListedRepositories | { refused: "not-connected" | "unavailable" };
 
+export type PrivateCodeStartRefusal = "off" | "not-one-account" | "unavailable";
+
+export interface PrivateCodeReturn {
+	state?: string;
+	code?: string;
+	isDenied: boolean;
+	awaitsOrganization: boolean;
+}
+
+export type PrivateCodeFinish = { goTo: string } | { problem: CodeProblem } | { added: true };
+
+export type PrivateRepositoryOpening =
+	| { token: string; isPrivate: boolean }
+	| { refused: GitRefusal };
+
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
@@ -177,4 +195,14 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		args: Record<string, unknown>,
 	): Promise<{ result: string | null } | AppFailure>;
 	disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null>;
+	privateCode(): Promise<PrivateCode>;
+	startPrivateCode(
+		sessionId: string,
+	): Promise<{ url: string } | { refused: PrivateCodeStartRefusal }>;
+	finishPrivateCode(sessionId: string, returned: PrivateCodeReturn): Promise<PrivateCodeFinish>;
+	privateRepositories(): Promise<string[]>;
+	openPrivateRepository(
+		connection: string,
+		repository: AppRepository,
+	): Promise<PrivateRepositoryOpening>;
 }

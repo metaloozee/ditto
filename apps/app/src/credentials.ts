@@ -7,6 +7,7 @@ import { BOT_ERASED } from "./bot-rpc.ts";
 import type {
 	AppConnectRefusal,
 	AppRepositories,
+	AppRepository,
 	AppReturn,
 	CredentialsRpc,
 	Fault,
@@ -15,6 +16,10 @@ import type {
 	IdleBots,
 	MetFault,
 	ModelAccessView,
+	PrivateCodeFinish,
+	PrivateCodeReturn,
+	PrivateCodeStartRefusal,
+	PrivateRepositoryOpening,
 	Tidy,
 } from "./credentials-rpc.ts";
 import { DeploymentBooks } from "./deployment-books.ts";
@@ -25,6 +30,7 @@ import type {
 	ConnectReturn,
 	Disconnected,
 	OfferedApps,
+	PrivateCode,
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
@@ -51,6 +57,7 @@ import {
 import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
 import { dearestRequest, type LimitScope, monthAfter } from "./lib/spending.ts";
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
+import { PrivateCodeAccess } from "./private-code.ts";
 import { answered, askModel, checkKey, listModels, tryModel } from "./provider-check.ts";
 import { openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
@@ -235,6 +242,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	);
 	readonly #configured = includedSource(this.env, this.env.BETTER_AUTH_URL);
 	readonly #appSessions: AppSessions = new AppSessions(this.ctx.storage.kv, this.#apps);
+
+	readonly #privateCode = new PrivateCodeAccess(this.ctx.storage.kv, this.env, () =>
+		this.#apps.accountsOf("github"),
+	);
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
@@ -568,6 +579,36 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
 		return this.#apps.disconnect(connection, workspaceId);
+	}
+
+	privateCode(): Promise<PrivateCode> {
+		return this.#privateCode.view();
+	}
+
+	startPrivateCode(
+		sessionId: string,
+	): Promise<{ url: string } | { refused: PrivateCodeStartRefusal }> {
+		return this.#privateCode.start(sessionId);
+	}
+
+	finishPrivateCode(sessionId: string, returned: PrivateCodeReturn): Promise<PrivateCodeFinish> {
+		return this.#privateCode.finish(sessionId, returned);
+	}
+
+	async privateRepositories(): Promise<string[]> {
+		return this.#privateCode.names();
+	}
+
+	openPrivateRepository(
+		connection: string,
+		repository: AppRepository,
+	): Promise<PrivateRepositoryOpening> {
+		return this.#privateCode.open(connection, repository);
+	}
+
+	async loseGitHubApp(): Promise<void> {
+		testStageOnly(this.env);
+		this.#privateCode.loseAppForTest();
 	}
 
 	async makeAppCleanUpDue(): Promise<void> {

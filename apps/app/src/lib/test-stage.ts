@@ -92,6 +92,7 @@ export interface CredentialsTestRpc {
 	offerIncluded(offered: OfferedForTest): Promise<void>;
 	limitIncluded(scope: LimitScope, microDollars: number | null): Promise<void>;
 	loseComposioKey(): Promise<void>;
+	loseGitHubApp(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;
 	failNext(faults: CredentialsFaults): void;

@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 
 import type { BotRpc } from "./apps/app/src/bot-rpc.ts";
 import type { CredentialsRpc } from "./apps/app/src/credentials-rpc.ts";
+import { hasGitHubAppSettings } from "./apps/app/src/lib/github-app-settings.ts";
 import { includedSource } from "./apps/app/src/lib/included-settings.ts";
 import type { WorkspaceRpc } from "./apps/app/src/workspace-rpc.ts";
 
@@ -68,6 +69,18 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 		const composio: Cloudflare.WorkerBindingProps = composioKey
 			? { COMPOSIO_API_KEY: Config.Redacted("COMPOSIO_API_KEY") }
 			: {};
+		const hasGitHubApp = hasGitHubAppSettings({
+			GITHUB_APP_ID: yield* setting("GITHUB_APP_ID"),
+			GITHUB_APP_KEY_PKCS8: yield* setting("GITHUB_APP_KEY_PKCS8"),
+			GITHUB_APP_CLIENT_SECRET: yield* setting("GITHUB_APP_CLIENT_SECRET"),
+		});
+		const gitHubApp: Cloudflare.WorkerBindingProps = hasGitHubApp
+			? {
+					GITHUB_APP_ID: Config.String("GITHUB_APP_ID"),
+					GITHUB_APP_KEY_PKCS8: Config.Redacted("GITHUB_APP_KEY_PKCS8"),
+					GITHUB_APP_CLIENT_SECRET: Config.Redacted("GITHUB_APP_CLIENT_SECRET"),
+				}
+			: {};
 		const workersAi: Cloudflare.WorkerBindingProps =
 			stage === "test"
 				? {
@@ -123,6 +136,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				...operatorsProvider,
 				...spendingLimits,
 				...composio,
+				...gitHubApp,
 				INCLUDED_MODEL: includedModel,
 				BOT: Cloudflare.DurableObject<BotRpc>("bot", { className: "Bot" }),
 				CREDENTIALS: Cloudflare.DurableObject<CredentialsRpc>("credentials", {
