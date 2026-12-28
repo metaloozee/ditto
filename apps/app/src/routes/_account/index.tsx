@@ -87,7 +87,7 @@ import { useVisible } from "#/hooks/use-visible.ts";
 import { useWorkThreads } from "#/hooks/use-work-threads.tsx";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
-import { CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
+import { CODE_RETURNS, type CodeReturn, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot, type OpenedBot } from "#/lib/bot-model.ts";
@@ -120,7 +120,12 @@ import {
 } from "#/lib/model-access-api.ts";
 import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
-import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
+import {
+	changeSiteRequest,
+	readPastedList,
+	readPrivateCodeAtRisk,
+	requestKey,
+} from "#/lib/site-requests.ts";
 import { streamedReplies } from "#/lib/streamed-replies.ts";
 import {
 	answerUncertain,
@@ -163,11 +168,13 @@ type HomeSearch = {
 	workThread?: string;
 	askedBy?: string;
 	via?: AnsweredVia;
+	privateCode?: CodeReturn;
 } & Partial<Pick<ConnectReturn, "app" | "outcome">>;
 
 function appReturn(search: Record<string, unknown>): Partial<HomeSearch> {
 	const { app, outcome } = connectReturn(search);
-	return { ...(app && { app }), ...(outcome && { outcome }) };
+	const privateCode = CODE_RETURNS.find((each) => each === search.privateCode);
+	return { ...(app && { app }), ...(outcome && { outcome }), ...(privateCode && { privateCode }) };
 }
 
 function askedReturn({ askedBy, ...search }: Record<string, unknown>): Partial<HomeSearch> {
@@ -326,7 +333,7 @@ function Home() {
 		sidebarPinned,
 	} = Route.useLoaderData();
 	const search = Route.useSearch();
-	const { panel, view: page, app: returnedApp, outcome, askedBy, via } = search;
+	const { panel, view: page, app: returnedApp, outcome, privateCode, askedBy, via } = search;
 	const [cameBackTo] = useState(via);
 	const navigate = useNavigate();
 	const signOut = useSignOut();
@@ -1070,6 +1077,7 @@ function Home() {
 				onAnswer={(answer) => changeRequest(request, answer)}
 				onUndo={() => changeRequest(request, "undo")}
 				onReadList={(text) => readPastedList(workspaceId, request, text)}
+				onReadPrivateCode={() => readPrivateCodeAtRisk(workspaceId, nameOf(request.bot))}
 			/>
 		);
 	};
@@ -1576,6 +1584,7 @@ function Home() {
 						workspaceId={workspaceId}
 						bots={everyone}
 						returned={outcome && { app: returnedApp, outcome }}
+						returnedCode={privateCode}
 						onReturnShown={() =>
 							void navigate({ to: "/", search: { view: "apps" }, replace: true })
 						}

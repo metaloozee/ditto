@@ -51,6 +51,7 @@ export function SiteRequest({
 	task,
 	sets,
 	privateCode,
+	onReadPrivateCode,
 	initialChoice,
 	onAnswer,
 	onUndo,
@@ -61,6 +62,7 @@ export function SiteRequest({
 	task: string;
 	sets: SiteSet[];
 	privateCode?: PrivateCodeAtRisk;
+	onReadPrivateCode?: () => Promise<PrivateCodeAtRisk | null>;
 	initialChoice?: Choice;
 	onAnswer: Change<SiteAnswer>;
 	onUndo: () => Promise<string | undefined>;
@@ -69,6 +71,7 @@ export function SiteRequest({
 }) {
 	const { host, url } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
+	const [atRisk, setAtRisk] = useState(privateCode);
 	const [busy, setBusy] = useState<SiteAnswer["kind"] | "undo" | null>(null);
 	const narrow = useIsMobile();
 	const answered = request.status !== "pending";
@@ -93,6 +96,24 @@ export function SiteRequest({
 	};
 	const decide = (answer: SiteAnswer) => void change(answer.kind, () => onAnswer(answer));
 	const back = () => setChoice(null);
+	const choose = async (next: Choice) => {
+		if (next === "all" && onReadPrivateCode) {
+			setBusy("all");
+			const found = await onReadPrivateCode();
+			setBusy(null);
+			if (!found) {
+				toast({
+					id: "notice-site-request",
+					state: "error",
+					message: "Nothing changed",
+					description: "Ditto couldn’t check which private code is at risk. Try again.",
+				});
+				return;
+			}
+			setAtRisk(found);
+		}
+		setChoice(next);
+	};
 	const choiceStep = (inDrawer: boolean) =>
 		choice && (
 			<ChoiceStep
@@ -100,7 +121,7 @@ export function SiteRequest({
 				host={host}
 				url={url}
 				sets={sets}
-				privateCode={privateCode}
+				privateCode={atRisk}
 				narrow={narrow}
 				inDrawer={inDrawer}
 				busy={busy}
@@ -130,7 +151,7 @@ export function SiteRequest({
 							busy={busy}
 							onAllowSite={() => decide({ kind: "site" })}
 							onNotNow={() => decide({ kind: "not-now" })}
-							onChoose={setChoice}
+							onChoose={(next) => void choose(next)}
 						/>
 					) : (
 						choiceStep(false)
@@ -308,7 +329,13 @@ function WaitingStep({
 					<DropdownMenu>
 						{narrow ? (
 							<DropdownMenuTrigger
-								render={<Button variant="ghost" className="h-11" loading={busy === "not-now"} />}
+								render={
+									<Button
+										variant="ghost"
+										className="h-11"
+										loading={busy === "not-now" || busy === "all"}
+									/>
+								}
 								disabled={busy !== null}
 							>
 								More options
@@ -320,7 +347,7 @@ function WaitingStep({
 										variant="ghost"
 										size="icon"
 										className="ms-auto"
-										loading={busy === "not-now"}
+										loading={busy === "not-now" || busy === "all"}
 									/>
 								}
 								disabled={busy !== null}
@@ -617,7 +644,7 @@ function AllChoice({
 		>
 			{atRisk ? (
 				<p className="text-pretty wrap-anywhere">
-					The computer has private code from {nameOrCount(atRisk.repositories)}. With every site
+					Your bots can read private code from {nameOrCount(atRisk.repositories)}. With every site
 					open, any bot could send it anywhere. {atRisk.askedBy} only asked for{" "}
 					<span className="font-mono text-caption font-medium">{host}</span>.
 				</p>

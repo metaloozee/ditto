@@ -34,6 +34,7 @@ import {
 	type AppRule,
 	type Disconnected,
 	matchingApps,
+	type CodeProblem,
 	type PrivateCode,
 	type UnrevokedApp,
 	type WhyUnrevoked,
@@ -1105,9 +1106,12 @@ function ChooseCode({ access, onChoose, isPrimary }: PrivateCodeChoice & { isPri
 	);
 }
 
-const CODE_PROBLEMS = {
+const CODE_PROBLEM_TEXTS: Record<CodeProblem | "removed", string> = {
 	cancelled: "You cancelled on GitHub. Nothing changed.",
 	failed: "GitHub didn’t confirm your access. Try again.",
+	requested: "An owner of the organization has to approve this on GitHub first.",
+	"other-account":
+		"You’re signed in to GitHub with a different account. Switch to this one there, then try again.",
 	removed: "Private code was turned off on GitHub. Add it again to carry on.",
 };
 
@@ -1120,7 +1124,8 @@ function CodeProblem({ access }: { access: PrivateCode }) {
 		);
 	}
 	const { problem } = access;
-	return problem && <Reason bad={problem !== "cancelled"}>{CODE_PROBLEMS[problem]}</Reason>;
+	const isProblem = problem !== "cancelled" && problem !== "requested";
+	return problem && <Reason bad={isProblem}>{CODE_PROBLEM_TEXTS[problem]}</Reason>;
 }
 
 function SavedRules({

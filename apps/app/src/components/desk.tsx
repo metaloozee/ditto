@@ -13,6 +13,7 @@ import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import {
+	type PrivateCodeAtRisk,
 	type SiteRequestState,
 	SITE_SET_CHOICES,
 	SiteRequest,
@@ -70,6 +71,7 @@ export type DeskDecision =
 export interface DeskHandlers {
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
+	onReadPrivateCode?: (askedBy: string) => Promise<PrivateCodeAtRisk | null>;
 	onOpenConversation: (bot: string) => void;
 	onOpenWorkThread?: (id: string) => void;
 	onOpenApps?: (bot: string) => void;
@@ -138,6 +140,7 @@ function OpenWhereAsked({ request, handlers }: { request: DeskRequest; handlers:
 }
 
 function RequestCard({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
+	const { onReadPrivateCode } = handlers;
 	const answer = (decision: DeskDecision) => handlers.onAnswer(request.id, decision);
 	if (request.kind === "approval") {
 		return (
@@ -159,6 +162,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				onAnswer={(given) => answer({ kind: "site", answer: given })}
 				onUndo={() => answer({ kind: "undo-site" })}
 				onReadList={(text) => handlers.onReadList(text, request.id)}
+				onReadPrivateCode={onReadPrivateCode && (() => onReadPrivateCode(request.bot.name))}
 			/>
 		);
 	}

@@ -5,6 +5,7 @@ import {
 	readAppAccess,
 	readAvailableRepositories,
 	readConnectedApps,
+	readPrivateCode,
 	switchApp,
 } from "#/lib/apps-api.ts";
 import { withAccess, type BotApp, type RepositoryChoice } from "#/lib/apps.ts";
@@ -46,26 +47,28 @@ export function useBotApps(workspaceId: string, bot: string) {
 		async (connection: string) => {
 			editChoice(connection, (was) => ({ ...was, available: "loading" }));
 			const listed = await readAvailableRepositories(workspaceId, connection, bot);
-			editChoice(connection, ({ chosen }) =>
+			editChoice(connection, ({ chosen, hasPrivateCode }) =>
 				listed
 					? {
+							hasPrivateCode,
 							chosen: chosen.filter((name) => !listed.replaced.includes(name)),
 							available: listed.available,
 							isCut: listed.isCut,
 						}
-					: { chosen, available: "unavailable" },
+					: { hasPrivateCode, chosen, available: "unavailable" },
 			);
 		},
 		[workspaceId, bot, editChoice],
 	);
 
 	const load = useCallback(async () => {
-		const [connected, access] = await Promise.all([
+		const [connected, access, code] = await Promise.all([
 			readConnectedApps(),
 			readAppAccess(workspaceId),
+			readPrivateCode(),
 		]);
 		if (!connected || !access) return setRead({ state: "unavailable" });
-		const apps = withAccess(connected, access, bot);
+		const apps = withAccess(connected, access, bot, code?.state === "added");
 		setRead({ state: "ready", apps });
 		for (const { on, repositories, connection } of apps) {
 			if (on && repositories) void loadRepositories(connection.id);

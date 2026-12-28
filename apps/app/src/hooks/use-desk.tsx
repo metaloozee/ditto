@@ -10,7 +10,12 @@ import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
-import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
+import {
+	changeSiteRequest,
+	readPastedList,
+	readPrivateCodeAtRisk,
+	requestKey,
+} from "#/lib/site-requests.ts";
 import {
 	answerUncertain,
 	type UncertainAction,
@@ -381,6 +386,7 @@ export function useDesk({
 					const site = siteRequests[id];
 					return site ? readPastedList(workspaceId, site, text) : "This request is gone";
 				}}
+				onReadPrivateCode={(askedBy) => readPrivateCodeAtRisk(workspaceId, askedBy)}
 				onOpenConversation={(id) => {
 					setOpen(false);
 					onOpenConversation(id);
