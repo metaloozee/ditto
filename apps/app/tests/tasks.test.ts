@@ -146,6 +146,9 @@ class Workspace {
 		if (kind === "stop") {
 			for (const [, turns] of this.tasks.turnsOf(taskId)) {
 				for (const turn of turns) this.#turns.delete(turn);
+				for (const { id, turn } of this.#owedAnswers.values()) {
+					if (turns.includes(turn)) this.#owedAnswers.delete(id);
+				}
 			}
 		}
 		if (acknowledged) this.tasks.delivered(delivery);
