@@ -41,6 +41,8 @@ Containers share one network namespace, so Docker's internal network has no equi
 - A shell command names its job as the user of its proxy address. The filter files refusals under it and never sends the name on.
 - Logs keep no query and no fragment, which can carry sign-in codes. Only the CA certificate leaves the filter's private volume.
 
+With `PRIVATE_GIT_HOST` set, which the Workspace does when the deployment has a GitHub App ([ADR-0022](../docs/adr/0022-add-the-github-token-outside-the-computer.md)), a shell command's plain HTTP request to that host goes to 192.0.2.1, where the Worker's outbound handler picks it up. The filter adds the job's ID in `x-ditto-job`, removes any a command sent, and streams both bodies. No site approval opens this host, and every other route to it is refused.
+
 `PUT /policy` takes `{workspace, hosts, everySite}` and answers with what the filter enforces now. `GET /policy` answers the same. `GET /blocked` lists the refusals after a cursor, and `GET /reached` the hosts shell commands reached.
 
 ## The control port
@@ -93,4 +95,5 @@ An action that lands on anything but a web page is undone and nothing there is r
 - Both HTTP servers close after every answer and say so. The Worker may otherwise send the next request down a connection this side has closed, and that request is lost.
 - The DevTools gate refuses compression, because it must read every message, and serves one plain request per connection, so a later upgrade can't skip that reading.
 - `chrome.sh` falls back to `--no-sandbox` only when Chrome can't start sandboxed, and records why.
+- `GIT_HTTP_PROXY_AUTHMETHOD` makes Git name its job in the first request. By default it waits for a 407, which the filter never sends, so its requests would carry no job.
 - The filter writes its list to a new file and renames it, so a report never reads half a list.

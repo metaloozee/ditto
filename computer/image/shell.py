@@ -40,6 +40,7 @@ ENV = {
     "HOME": SHELL.pw_dir,
     "USER": "shell",
     "GIT_TERMINAL_PROMPT": "0",
+    "GIT_HTTP_PROXY_AUTHMETHOD": "basic",
     "LANG": "C.UTF-8",
     **{name: FILTER for name in PROXIES},
     **{name: "localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},

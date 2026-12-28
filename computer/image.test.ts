@@ -759,3 +759,105 @@ PY`,
 		expect(await pushed.json()).toMatchObject({ isolation: "filter-user-only" });
 	});
 });
+
+describe("with a private Git host: only a shell command's plain request reaches the Worker's address", () => {
+	const name = `ditto-containers-test-git-${checkout}`;
+	const worker = `${name}-worker`;
+	const network = `${name}-network`;
+	const host = "git.ditto.internal";
+	const echo = `
+import http.server, json
+class Echo(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = json.dumps(dict(self.headers.items())).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_POST(self):
+        size = 0
+        while (n := int(self.rfile.readline(), 16)):
+            size += len(self.rfile.read(n)); self.rfile.readline()
+        self.rfile.readline()
+        data = str(size).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+http.server.ThreadingHTTPServer(("0.0.0.0", 80), Echo).serve_forever()`;
+	let shell: string;
+	let policy: string;
+
+	beforeAll(async () => {
+		await docker(
+			"network",
+			"create",
+			"--subnet",
+			"192.0.2.0/28",
+			"--gateway",
+			"192.0.2.14",
+			network,
+		);
+		await docker(
+			"run",
+			"-d",
+			"--name",
+			worker,
+			"--network",
+			network,
+			"--ip",
+			"192.0.2.1",
+			"--entrypoint",
+			"python3",
+			image,
+			"-c",
+			echo,
+		);
+		({ shell, policy } = await start(
+			name,
+			"--network",
+			network,
+			"--cap-add",
+			"NET_ADMIN",
+			"--cap-add",
+			"SYS_ADMIN",
+			"-e",
+			`PRIVATE_GIT_HOST=${host}`,
+			"-e",
+			"APPROVED_HOSTS=",
+		));
+	}, 120_000);
+
+	afterAll(async () => {
+		await docker("rm", "-f", name, worker);
+		await docker("network", "rm", network);
+	}, 60_000);
+
+	const output = async (command: string) =>
+		(await runCommand(shell, command)).job?.output.trim() ?? "";
+	const status = (flags: string) => output(`curl -s -o /dev/null -w '%{http_code}' ${flags}`);
+
+	it("names the job the filter saw, not the one a command claims", async () => {
+		const ran = await runCommand(shell, `curl -s -H 'x-ditto-job: forged' http://${host}/a/b.git`);
+		expect(JSON.parse(ran.job?.output ?? "{}")).toMatchObject({ "x-ditto-job": ran.job?.job });
+	}, 60_000);
+
+	it("streams an upload of unknown length", async () => {
+		const sent = await output(
+			`head -c 30000000 /dev/zero | curl -s -T - -X POST http://${host}/a/b.git`,
+		);
+		expect(sent).toBe("30000000");
+	}, 60_000);
+
+	it("offers no other way there, even with every site allowed", async () => {
+		await push(policy, { workspace, hosts: [], everySite: true });
+		expect(await status(`-x http://127.0.0.1:8092 http://${host}/`)).toBe("403");
+		expect(await status(`-x http://127.0.0.1:8080 http://${host}/`)).toBe("403");
+		expect(await status(`-k https://${host}/`)).toBe("000");
+		expect(await status(`-p http://${host}/`)).toBe("000");
+		expect(await status(`--noproxy '*' --max-time 5 http://192.0.2.1/`)).toBe("000");
+		expect(await output("curl -s -H 'x-ditto-job: forged' http://192.0.2.1/")).not.toContain(
+			"forged",
+		);
+	}, 60_000);
+});
