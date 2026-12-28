@@ -84,27 +84,32 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. When longer work fits none of them, Ditto offers to add one and waits for the owner's answer. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. When longer work fits none of them, Ditto offers to add one and waits for the owner's answer. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
+
+**Work thread**
+
+A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order.
+_Avoid_: Subagent, background job, thread alone
 
 **Task**
 
-A piece of work one bot assigned another, with one responsible bot. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
+A piece of work one bot assigned another, or gave a work thread of its own, with one responsible bot or work thread. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
 _Avoid_: Job, ticket
 
 **Brief**
 
-What the assigning bot wrote to explain a task. It is that bot's word, so it authorises nothing the owner didn't ask for.
+What the assigning bot wrote to explain a task to a specialist or a work thread, with whatever it adds while a work thread works. It is that bot's word, so it authorises nothing the owner didn't ask for.
 _Avoid_: Prompt, instructions
 
 **Proposed result**
 
-What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, and a specialist checks the subtasks it handed on.
+What a specialist or a work thread says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, a specialist checks the subtasks it handed on, and any bot checks its own work threads.
 _Avoid_: Completion, answer
 
 **Stalled task**
 
-A task whose specialist stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A task that waits for the owner, a command, a subtask or a model connection isn't stalled.
+A task whose specialist or work thread stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A work thread is given its task again by the bot that started it. A task that waits for the owner, a command, a subtask, a place among the running work threads or a model connection isn't stalled.
 _Avoid_: Stuck, timed out
 
 **Requirement**
