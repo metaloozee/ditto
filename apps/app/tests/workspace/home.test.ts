@@ -311,6 +311,155 @@ describe("the app connections preview", () => {
 	});
 });
 
+describe("the private repositories preview", () => {
+	const SMALL_PHONE = { ...PHONE, viewport: { width: 320, height: 640 } };
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/private-repositories?state=${state}`);
+		return page;
+	};
+	const focused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+
+	it("connects GitHub, adds private code and disconnects both at once, from the keyboard", async () => {
+		const page = await preview("new");
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByRole("button", { name: "Connect GitHub" }).press("Enter");
+		await sheet.getByText("ada-lovelace").waitFor();
+		await sheet.getByRole("button", { name: "Add private code" }).press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		await sheet.getByRole("button", { name: "Change repositories" }).waitFor();
+
+		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		const ask = page.getByRole("dialog", { name: "Disconnect GitHub?" });
+		await ask.getByText("Code already on the computer stays there.", { exact: false }).waitFor();
+		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
+		await page.keyboard.press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
+		await ask.waitFor({ state: "hidden" });
+		await page.getByRole("button", { name: "GitHub Issues, pull requests and files" }).waitFor();
+	});
+
+	it.each([
+		["cancelled", "status", "You cancelled on GitHub."],
+		["failed", "alert", "GitHub didn’t confirm your access."],
+		["removed", "alert", "Private code was turned off on GitHub."],
+	] as const)("says private code was %s, and adds it again", async (state, role, reason) => {
+		const page = await preview(state);
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByRole(role).filter({ hasText: reason }).waitFor();
+		await sheet.getByRole("button", { name: "Add private code" }).press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		expect(await sheet.getByText(reason).count()).toBe(0);
+	});
+
+	it("doesn’t offer private code where it isn’t set up", async () => {
+		const page = await preview("not-set-up");
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByText("Private code isn’t set up on this Ditto.", { exact: false }).waitFor();
+		expect(await sheet.getByRole("button", { name: "Add private code" }).count()).toBe(0);
+	});
+
+	it("says every bot can read a bot’s private code, only once private code is added", async () => {
+		for (const [state, warnings] of [
+			["bot", 1],
+			["bot-without-code", 0],
+		] as const) {
+			const page = await preview(state);
+			await page.getByRole("button", { name: "2 repositories, 1 no longer available" }).click();
+			const list = page.getByRole("dialog", { name: "Researcher’s repositories" });
+			await list.getByRole("button", { name: "Remove acme/old-billing" }).waitFor();
+			await list.getByRole("checkbox", { name: "acme/web" }).waitFor();
+			expect(await list.getByText("Every bot can read the private code").count()).toBe(warnings);
+		}
+	});
+
+	it("offers the one site first when every site would expose private code", async () => {
+		const page = await preview("sites");
+		const card = page.getByRole("region", { name: "Site request for docs.stripe.com" });
+		await card.getByText("has private code from acme/web", { exact: false }).waitFor();
+		const all = card.getByRole("button", { name: "Allow all sites" });
+		await card.getByRole("button", { name: "Allow only docs.stripe.com" }).focus();
+		await page.keyboard.press("Tab");
+		expect(await focused(all)).toBe(true);
+		await card.getByRole("button", { name: "Allow only docs.stripe.com" }).press("Enter");
+		await card.getByText("docs.stripe.com allowed").waitFor();
+
+		const plain = await preview("sites-without-code");
+		await plain.getByRole("button", { name: "Allow all sites" }).waitFor();
+		expect(await plain.getByRole("button", { name: /^Allow only/ }).count()).toBe(0);
+		expect(await plain.getByText("private code").count()).toBe(0);
+	});
+
+	it("shows every changed file before a push is allowed once, then links the pull request", async () => {
+		const page = await preview("push-many-files");
+		const card = page.getByRole("region", {
+			name: "Approval request: Rename PaymentSession to CheckoutSession",
+		});
+		for (const fact of ["acme/web", "ditto/rename-session", "main", "c07ab52"]) {
+			await card.getByText(fact, { exact: true }).waitFor();
+		}
+		await card.getByRole("button", { name: /^36 changed files/ }).press("Enter");
+		const files = card.getByRole("list", { name: "Changed files" });
+		expect(await files.getByText("README.md").count()).toBe(1);
+		await card.getByRole("button", { name: "Show all 36 files" }).press("Enter");
+		expect(await files.getByText("README.md").count()).toBe(6);
+		expect(await card.getByRole("button", { name: "Always allow" }).count()).toBe(0);
+		await card.getByRole("button", { name: "Allow once" }).press("Enter");
+		await card.getByText("Allowed once").waitFor();
+		await page.getByRole("link", { name: /acme\/web #214/ }).waitFor();
+	});
+
+	it("never offers a commit that a newer one replaced", async () => {
+		const page = await preview("push-changed");
+		await page.getByText("so 4f2c91e can’t be pushed", { exact: false }).waitFor();
+		expect(await page.getByRole("button", { name: "Allow once" }).count()).toBe(1);
+		await page.getByText("9be07d3", { exact: true }).waitFor();
+	});
+
+	it("offers another try only once the branch is known to be missing", async () => {
+		const checking = await preview("push-checking");
+		await checking.getByText("won’t push again until it knows", { exact: false }).waitFor();
+		expect(await checking.getByRole("button", { name: "Try once more" }).count()).toBe(0);
+		const missing = await preview("push-missing");
+		await missing.getByRole("button", { name: "Try once more" }).press("Enter");
+		await missing.getByText("You allowed one more try").waitFor();
+	});
+
+	it("keeps the work of a push that changes workflow files, without asking to allow it", async () => {
+		const page = await preview("push-workflow");
+		const card = page.getByRole("region", { name: "Not pushed" });
+		await card.getByText(".github/workflows/check.yml").waitFor();
+		await card.getByRole("link", { name: "Download checkout-timer.patch" }).waitFor();
+		expect(await page.getByRole("button", { name: "Allow once" }).count()).toBe(0);
+	});
+
+	it.each([PHONE, SMALL_PHONE])(
+		"fits a $viewport.width px screen with controls a thumb can hit",
+		async (device) => {
+			for (const [state, control] of [
+				["connected", { role: "button", name: "Disconnect" }],
+				["sites", { role: "button", name: "Allow only docs.stripe.com" }],
+				["push-many-files", { role: "button", name: "Allow once" }],
+				["push-workflow", { role: "link", name: /^checkout-timer\.patch/ }],
+				["pull-long", { role: "link", name: /acme\/web #214/ }],
+			] as const) {
+				const page = await preview(state, device);
+				const target = page.getByRole(control.role, { name: control.name });
+				await target.waitFor();
+				await expect
+					.poll(async () => (await target.boundingBox())?.height ?? 0)
+					.toBeGreaterThanOrEqual(43.5);
+				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+					true,
+				);
+			}
+		},
+	);
+});
+
 describe("the bot panel beside a long conversation", () => {
 	it("resizes from either side of its edge without scrolling the messages", async () => {
 		const { page } = await newVisitor({ viewport: { width: 1600, height: 600 } });
