@@ -248,7 +248,7 @@ export function Actions({ narrow, children }: { narrow: boolean; children: React
 		<div
 			className={cn(
 				"flex gap-2",
-				narrow ? "flex-col *:data-[slot=button]:h-9" : "flex-wrap items-center",
+				narrow ? "flex-col *:data-[slot=button]:h-11" : "flex-wrap items-center",
 			)}
 		>
 			{children}
@@ -300,7 +300,7 @@ function WaitingStep({
 					<DropdownMenu>
 						{narrow ? (
 							<DropdownMenuTrigger
-								render={<Button variant="ghost" loading={busy === "not-now"} />}
+								render={<Button variant="ghost" className="h-11" loading={busy === "not-now"} />}
 								disabled={busy !== null}
 							>
 								More options
