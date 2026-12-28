@@ -91,7 +91,7 @@ interface Asked {
 interface Replaced {
 	workspaceId: string;
 	connection: string;
-	asked?: Pick<Asked, "request" | "via"> & { bot: string };
+	asked?: Pick<Asked, "request" | "via"> & { bot: string; workThread?: string };
 }
 
 interface UntoldReconnection extends Reconnected {
@@ -357,11 +357,11 @@ export class AppConnections {
 		const lost = waiting && this.#kv.get<StoredConnection>(connectionKey(waiting.connection));
 		if (!lost) return { refused: "not-asked" };
 		const { workspaceId, request, via } = asked;
-		const { bot, connection } = waiting;
+		const { bot, workThread, connection } = waiting;
 		return this.start(sessionId, lost.toolkit, {
 			workspaceId,
 			connection,
-			asked: { request, via, bot },
+			asked: { request, via, bot, ...(workThread && { workThread }) },
 		});
 	}
 
@@ -438,7 +438,13 @@ export class AppConnections {
 		const { replaces } = attempt;
 		const app = attempt.app.id;
 		const { asked } = replaces ?? {};
-		const askedBy = asked && { askedBy: { bot: asked.bot, via: asked.via } };
+		const askedBy = asked && {
+			askedBy: {
+				bot: asked.bot,
+				via: asked.via,
+				...(asked.workThread && { workThread: asked.workThread }),
+			},
+		};
 		const ownReturn =
 			attempt.sessionId === sessionId &&
 			(returned.accountId === undefined || returned.accountId === attempt.accountId);

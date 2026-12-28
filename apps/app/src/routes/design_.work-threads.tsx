@@ -319,7 +319,17 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 					/>
 				</MessageScrollerItem>
 			}
-			unsent={isOpenThread(thread) ? [] : queued[thread.id]}
+			unsent={
+				isOpenThread(thread)
+					? []
+					: (queued[thread.id] ?? []).map((message) => ({ id: message, message }))
+			}
+			onDiscard={(gone) =>
+				setQueued((was) => ({
+					...was,
+					[thread.id]: (was[thread.id] ?? []).filter((message) => !gone.includes(message)),
+				}))
+			}
 			onSend={(message) => setQueued((was) => add(was, thread.id, message))}
 			onSteer={(message) => steer(thread.id, message)}
 			onAskBot={(message) => {

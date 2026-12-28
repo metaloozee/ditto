@@ -48,8 +48,15 @@ const goTo = (path: string) =>
 
 function backToWhereItBegan({ app, outcome, askedBy }: ConnectReturn): Response {
 	if (askedBy) {
-		const { bot, via } = askedBy;
-		return goTo(`/?${new URLSearchParams({ askedBy: bot, via, outcome })}`);
+		const { bot, via, workThread } = askedBy;
+		const isAskedInThread = workThread !== undefined && via === "conversation";
+		const search = new URLSearchParams({
+			askedBy: bot,
+			via,
+			outcome,
+			...(isAskedInThread && { workThread }),
+		});
+		return goTo(`/?${search}`);
 	}
 	const search = new URLSearchParams({ view: "apps", ...(app && { app }), outcome });
 	return goTo(`/?${search}`);

@@ -97,6 +97,7 @@ import type {
 	AppChangeAction,
 	ApprovedSites,
 	SiteChoice,
+	AskedToReconnect,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -1908,10 +1909,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#worker(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
 	}
 
-	askedToReconnect(id: string): Pick<ReconnectRequest, "bot" | "connection"> | null {
+	askedToReconnect(id: string): AskedToReconnect | null {
 		const request = this.#reconnects.get(id);
 		if (request?.status !== "waiting" || !this.#hasAppFor(request)) return null;
-		return { bot: this.#botBehind(request.bot), connection: request.connection };
+		const workThread = this.#tasks.workThreadOf(request.bot)?.id;
+		return {
+			bot: this.#botBehind(request.bot),
+			connection: request.connection,
+			...(workThread && { workThread }),
+		};
 	}
 
 	async appReconnected(done: Reconnected): Promise<void> {

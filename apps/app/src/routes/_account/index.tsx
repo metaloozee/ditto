@@ -806,7 +806,6 @@ function Home() {
 		marked: published.marked,
 		onOpen: (id, bot) => openWorkThread(id, bot),
 		onClose: () => void navigate({ to: "/", search: panel ? { panel } : {} }),
-		onAnswer: () => show("desk"),
 	});
 	const withDeleted = (task: Task): Task =>
 		task.files ? { ...task, files: published.marked(task.files) } : task;
@@ -1161,16 +1160,18 @@ function Home() {
 		takeBack(id, await stopTurn(workspaceId, id, named));
 	};
 
-	const send = async (message: string, steer = false) => {
+	const send = async (message: string, steer = false, keepsDrafts = false): Promise<boolean> => {
 		const id = botId;
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
-		const taking = held.current[id] ?? [];
+		const taking = keepsDrafts ? [] : (held.current[id] ?? []);
 		const takes = taking.map((queued) => queued.id);
 		for (const each of takes) sending.current.add(each);
-		notice(id, false);
-		hold(id, []);
-		fail(id);
+		if (!keepsDrafts) {
+			notice(id, false);
+			hold(id, []);
+			fail(id);
+		}
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
@@ -1199,7 +1200,7 @@ function Home() {
 						: { ...exchange, id: turnId, status: started.queued ? "queued" : exchange.status },
 			);
 		});
-		if (!restored) return;
+		if (!restored) return took;
 		const back = taking.filter((queued) => !gone.current.has(queued.id));
 		const since = (held.current[id] ?? []).filter(
 			(queued) => !back.some((each) => each.id === queued.id),
@@ -1207,6 +1208,7 @@ function Home() {
 		hold(id, [...back, ...since]);
 		fail(id, { id: key, message, ahead: true, takes: back.map((queued) => queued.id) });
 		if (back.length) notice(id, true);
+		return took;
 	};
 
 	const resume = async (talk: Talk, turn: string | undefined, pair: Pair) => {
@@ -1428,12 +1430,16 @@ function Home() {
 				const asked = Object.values(siteRequests).find(
 					(each) => each.task === exchange.id && each.host === host,
 				);
-				return asked && asked.status !== "pending" && siteCard(asked, atThread.thread.title);
+				return asked && siteCard(asked, atThread.thread.title);
 			}}
-			approval={(id) =>
-				approvals[id]?.status !== "pending" && approvalCard(id, atThread.thread.title)
-			}
-			reconnect={(id) => reconnectCard(id, false)}
+			approval={(id) => approvalCard(id, atThread.thread.title)}
+			uncertain={desk.uncertainCard}
+			reconnect={reconnectCard}
+			maxLength={MESSAGE_LENGTH}
+			onAskBot={(message) => {
+				atThread.onLeave("message box");
+				return send(message, false, true);
+			}}
 			access={access}
 			botPair={override ?? view.defaultPair ?? undefined}
 			onResume={(turn, pair) => void resume({ workThread: atThread.thread.id }, turn, pair)}
@@ -1442,7 +1448,6 @@ function Home() {
 				await refreshAccess();
 			}}
 			onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(atThread.bot))}
-			onAnswer={() => show("desk")}
 			onStop={atThread.onStop}
 			onLeave={atThread.onLeave}
 		/>

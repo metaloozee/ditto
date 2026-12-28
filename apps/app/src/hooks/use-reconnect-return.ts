@@ -17,6 +17,10 @@ export function useReconnectReturn(outcome: ConnectReturn["outcome"] | undefined
 				description: PROBLEMS[outcome]("the app"),
 			});
 		}
-		void navigate({ to: "/", search: {}, replace: true });
+		void navigate({
+			to: "/",
+			search: ({ workThread }) => (workThread ? { workThread } : {}),
+			replace: true,
+		});
 	}, [outcome, navigate]);
 }

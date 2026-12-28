@@ -21,7 +21,7 @@ import { PublishedFiles } from "#/components/published-files.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Card } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
-import { ConversationPane, listNames, useDocked } from "#/components/workspace.tsx";
+import { ConversationPane, type Draft, listNames, useDocked } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
 import {
 	isOpenThread,
@@ -162,14 +162,12 @@ export function useStopWorkThread(onStop: (id: string) => void) {
 
 export interface WorkThreadDoors {
 	onOpen: (id: string) => void;
-	onAnswer?: () => void;
 	onStop?: (thread: WorkThread) => void;
 }
 
 export function WorkThreadCard({
 	thread,
 	onOpen,
-	onAnswer,
 	onStop,
 }: { thread: WorkThread } & WorkThreadDoors) {
 	const { id, title, result, latest } = thread;
@@ -216,7 +214,7 @@ export function WorkThreadCard({
 			{isOpenThread(thread) && (phase === "needs-you" || onStop) && (
 				<div className={cn("flex gap-2", inset)}>
 					{phase === "needs-you" && (
-						<Button className="max-md:h-11" onClick={() => (onAnswer ? onAnswer() : onOpen(id))}>
+						<Button className="max-md:h-11" onClick={() => onOpen(id)}>
 							Answer<span className="sr-only"> “{title}”</span>
 						</Button>
 					)}
@@ -410,7 +408,7 @@ export function WorkThreadPane({
 	onAskBot,
 	onSend,
 	onSteer,
-	onAnswer,
+	onDiscard,
 	onStop,
 	onLeave,
 	maxLength,
@@ -418,19 +416,20 @@ export function WorkThreadPane({
 	thread: WorkThread;
 	bot: string;
 	takesFocus: boolean;
-	unsent?: readonly string[];
-	onAskBot?: (message: string) => void;
-	onAnswer?: () => void;
+	unsent?: readonly Draft[];
+	onAskBot: (message: string) => void;
+	onDiscard: (ids: string[]) => void;
 	onStop: (thread: WorkThread) => void;
 	onLeave: (to?: LeftFor) => void;
 	messages: ReactNode;
-	onSend?: (message: string) => void;
-	onSteer?: (message: string) => void;
+	onSend: (message: string) => void;
+	onSteer: (message: string) => void;
 	maxLength?: number;
 }) {
 	const isOpen = isOpenThread(thread);
 	const hasUnsent = unsent.length > 0;
-	const [dismissed, setDismissed] = useState<string>();
+	const [keepsField, setKeepsField] = useState(false);
+	if (hasUnsent && !keepsField) setKeepsField(true);
 	return (
 		<ConversationPane
 			key={thread.id}
@@ -440,35 +439,25 @@ export function WorkThreadPane({
 			leave={<LeaveThread bot={bot} takesFocus={takesFocus} onLeave={() => onLeave()} />}
 			messages={messages}
 			composer={isOpen ? "running" : "ready"}
-			draft={hasUnsent ? unsent.join("\n") : undefined}
+			draft={unsent}
+			onDiscard={onDiscard}
+			onInput={(text) => isOpen && setKeepsField(text !== "")}
 			dock={
-				hasUnsent &&
-				dismissed !== thread.id && (
+				!isOpen &&
+				hasUnsent && (
 					<UnsentNotice
 						name="The thread"
 						count={unsent.length}
-						onDismiss={() => setDismissed(thread.id)}
+						onDismiss={() => onDiscard(unsent.map(({ id }) => id))}
 					/>
 				)
 			}
 			foot={
-				(isOpen ? onSend : hasUnsent) ? undefined : (
-					<div className="flex shrink-0 flex-wrap justify-center gap-2 px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
-						{!isOpen && (
-							<Button variant="link" className="max-md:h-11" onClick={() => onLeave("message box")}>
-								Ask {bot} for more
-							</Button>
-						)}
-						{isOpen && onAnswer && workThreadPhase(thread) === "needs-you" && (
-							<Button className="max-md:h-11" onClick={onAnswer}>
-								Answer on the Desk
-							</Button>
-						)}
-						{isOpen && (
-							<Button variant="outline" className="max-md:h-11" onClick={() => onStop(thread)}>
-								Stop thread
-							</Button>
-						)}
+				isOpen || keepsField ? undefined : (
+					<div className="flex shrink-0 justify-center px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+						<Button variant="link" className="max-md:h-11" onClick={() => onLeave("message box")}>
+							Ask {bot} for more
+						</Button>
 					</div>
 				)
 			}

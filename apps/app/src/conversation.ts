@@ -253,13 +253,25 @@ const STEER_ENTRY = "ditto.steer";
 
 const steerOperation = (id: string) => `steer:${id}`;
 
-function steersIn(entries: readonly EntryRecord[], after: number): { id: string; at: number }[] {
+interface PlacedSteer {
+	id: string;
+	placedAs: string;
+	at: number;
+}
+
+function steersIn(entries: readonly EntryRecord[], after: number): PlacedSteer[] {
 	const parts = spokenParts(entries, after);
 	return entries.flatMap((entry) => {
-		const data = entry.data as { id?: unknown } | undefined;
+		const data = entry.data as { id?: unknown; placedAs?: unknown } | undefined;
 		if (entry.id <= after || entry.kind !== STEER_ENTRY || typeof data?.id !== "string") return [];
 		const before = parts.filter((part) => part.entry !== undefined && part.entry < entry.id);
-		return [{ id: data.id, at: before.reduce((length, { text }) => length + text.length, 0) }];
+		return [
+			{
+				id: data.id,
+				placedAs: typeof data.placedAs === "string" ? data.placedAs : data.id,
+				at: before.reduce((length, { text }) => length + text.length, 0),
+			},
+		];
 	});
 }
 
@@ -942,7 +954,7 @@ export class Conversation {
 				const next = steersIn(entries, start).find(({ id }) => !waited.has(id));
 				if (!next || signal.aborted) break;
 				waited.add(next.id);
-				settled = await session.wait(steerOperation(next.id));
+				settled = await session.wait(steerOperation(next.placedAs));
 				entries = await session.messages();
 			}
 			if (isOutOfRounds() && !signal.aborted) {
@@ -976,14 +988,14 @@ export class Conversation {
 		}
 	}
 
-	async steer(id: string, message: string): Promise<boolean> {
+	async steer(id: string, message: string, placedAs = id): Promise<boolean> {
 		return this.harness
 			.session()
 			.submit(message, {
-				operationId: steerOperation(id),
+				operationId: steerOperation(placedAs),
 				whenBusy: "steer",
 				whenIdle: "reject",
-				entry: { kind: STEER_ENTRY, data: { id } },
+				entry: { kind: STEER_ENTRY, data: { id, placedAs } },
 			})
 			.then(
 				() => true,
@@ -996,10 +1008,10 @@ export class Conversation {
 		return steersIn(entries, 0).some((steer) => steer.id === id);
 	}
 
-	async withdraw(id: string): Promise<void> {
+	async withdraw(placedAs: string): Promise<void> {
 		await this.harness
 			.session()
-			.abort(steerOperation(id))
+			.abort(steerOperation(placedAs))
 			.catch(() => false);
 	}
 

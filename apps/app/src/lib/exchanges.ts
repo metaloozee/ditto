@@ -150,6 +150,10 @@ export function apply(exchanges: Exchange[], event: ConversationEvent): Exchange
 				.sort((a, b) => a.at.localeCompare(b.at));
 			return [...shown, ...added];
 		}
+		case "unsentTaken":
+			return exchanges.filter(
+				({ id, status }) => status !== "queued" || !id || !event.ids.includes(id),
+			);
 		case "delta":
 		case "site":
 		case "approval":
@@ -157,7 +161,6 @@ export function apply(exchanges: Exchange[], event: ConversationEvent): Exchange
 		case "task":
 		case "workThreads":
 		case "member":
-		case "unsentTaken":
 			return exchanges;
 	}
 }

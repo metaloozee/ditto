@@ -1,7 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import type { Turn } from "../../src/bot-rpc.ts";
+import type { Queued, Turn } from "../../src/bot-rpc.ts";
 import type {
 	ActionApproval,
 	DelegatedTask,
@@ -9,7 +9,6 @@ import type {
 	GatedOutcome,
 	OrderingTurn,
 	ShellJob,
-	TaskAction,
 	TaskView,
 	WorkThreadOrder,
 } from "../../src/workspace-rpc.ts";
@@ -73,6 +72,13 @@ const calls = (signedIn: Owner, bot: string, name: string, sent: Record<string, 
 
 const works = (signedIn: Owner, text: string, hold = false) =>
 	says(signedIn, WORK_THREAD_NAME, text, hold);
+
+const reviewerIsUnsure = ({ accountId }: Owner) =>
+	replyToNextWorkersAiTurn({
+		deltas: ["I'm not sure."],
+		match: "You review one action",
+		account: accountId,
+	});
 
 const finding = (quote: string) => ({ findings: [{ criterion: 1, met: true, quote }] });
 
@@ -602,13 +608,6 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 	const askers = async (signedIn: Owner) =>
 		(await approvals(signedIn)).flatMap(({ bot, status }) => (status === "pending" ? [bot] : []));
 
-	const reviewerIsUnsure = ({ accountId }: Owner) =>
-		replyToNextWorkersAiTurn({
-			deltas: ["I'm not sure."],
-			match: "You review one action",
-			account: accountId,
-		});
-
 	it("reads what its bot may read, and its bot's turn then counts as having read it", async () => {
 		const signedIn = await withGitHub();
 		const { botId } = signedIn;
@@ -708,7 +707,7 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 
 	it("waits for the owner when a change's answer was lost, and tries again once", async () => {
 		const signedIn = await withGitHub();
-		const { context, workspaceId } = signedIn;
+		const { context } = signedIn;
 		const requests = await counting();
 		await answering({ [COMMENT]: [{ drops: true }] });
 		const { thread, asked } = await asks(signedIn);
@@ -724,15 +723,14 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 		await changes(signedIn);
 		await works(signedIn, "I told them.");
 		await says(signedIn, "Ditto", "They know.");
-		const stored = await context.request.get(
-			at(workspaceId, "/__test/computer/stored?prefix=dispatch:"),
-		);
-		const [lost] = Object.values((await stored.json()) as Record<string, TaskAction>);
-		const settled = await context.request.post(
-			at(workspaceId, `/tasks/${thread.id}/actions/${lost?.id}`),
-			{ data: { answer: "once" } },
-		);
-		expect(settled.status()).toBe(200);
+		await page
+			.getByRole("list", { name: "Requests" })
+			.getByRole("button", { name: `Open thread “${TITLE}”` })
+			.click();
+		await page
+			.getByRole("region", { name: `Thread: ${TITLE}` })
+			.getByRole("button", { name: "Try once more" })
+			.click();
 		await comesTo(signedIn, thread, "completed");
 		expect(await requests()).toEqual([...SENT_ONCE, ...SENT_ONCE]);
 	}, 60_000);
@@ -748,7 +746,15 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 		await works(signedIn, "It's a login bug.");
 		await says(signedIn, "Ditto", "A login bug.");
 		const [request] = await reconnectRequests(context, workspaceId);
+		const landed = await reconnect(context, request?.id ?? "", { cancel: true });
+		const page = await context.newPage();
+		await open(page, `${landed.pathname}${landed.search}`);
+		await page.getByText("You aren’t signed in again yet").waitFor();
+		const opened = page.getByRole("region", { name: `Thread: ${TITLE}` });
+		await opened.getByRole("button", { name: "Reconnect" }).waitFor();
+		expect(new URL(page.url()).search).toBe(`?workThread=${thread.id}`);
 		await reconnect(context, request?.id ?? "", { who: "ada" });
+		await opened.getByText("GitHub is reconnected").waitFor();
 		await comesTo(signedIn, thread, "completed");
 	}, 60_000);
 
@@ -1211,7 +1217,6 @@ describe("work threads on the owner's page (#194)", () => {
 		await opened(page).getByText("Compare Acme and Bolt.").waitFor();
 		await opened(page).getByText("Acme is the cheapest.").waitFor();
 		expect(new URL(page.url()).searchParams.get("workThread")).toBe(thread.id);
-		expect(await opened(page).getByRole("textbox").count()).toBe(0);
 
 		await open(page, `/${new URL(page.url()).search}`);
 		await opened(page).getByText("Compare Acme and Bolt.").waitFor();
@@ -1271,6 +1276,15 @@ describe("work threads on the owner's page (#194)", () => {
 			expect(socket.status()).toBe(404);
 			const stop = await other.context.request.post(threadPath(through, thread.id, "stop"));
 			expect(stop.status()).toBe(404);
+			const write = await other.context.request.post(threadPath(through, thread.id, "turns"), {
+				data: { message: "Leave Bolt out." },
+			});
+			expect(write.status()).toBe(404);
+			const discard = await other.context.request.post(
+				threadPath(through, thread.id, "unsent/discard"),
+				{ data: { ids: [] } },
+			);
+			expect(discard.status()).toBe(404);
 		}
 		expect(await standing(signedIn)).toEqual(["running"]);
 		const its = await signedIn.context.request.get(threadPath(signedIn, thread.id, "history"));
@@ -1282,7 +1296,7 @@ describe("work threads on the owner's page (#194)", () => {
 		const thread = await handedOn(signedIn);
 		const page = await visits(signedIn);
 		await door(page).click();
-		await opened(page).getByRole("button", { name: "Stop thread" }).click();
+		await opened(page).getByRole("button", { name: "Stop" }).click();
 		await page.getByRole("dialog").getByRole("button", { name: "Stop thread" }).click();
 		await opened(page).getByText("Stopped · under 1 min").waitFor();
 		await card(page).getByText("Stopped · under 1 min").waitFor();
@@ -1360,18 +1374,14 @@ describe("work threads on the owner's page (#194)", () => {
 		await card(page, "One").getByText("Stopped").waitFor();
 	}, 90_000);
 
-	it("is one step from its request on the Desk, and leads back there to answer", async () => {
+	it("has its request answered in the thread or on the Desk, and shows it in both", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;
 		await computer(context, workspaceId, []);
 		await start(context, workspaceId);
 		onTestFinished(() => stop(context, workspaceId));
 		await calls(signedIn, WORK_THREAD_NAME, "shell", { command: "rm -rf dist" });
-		await replyToNextWorkersAiTurn({
-			deltas: ["I'm not sure."],
-			match: "You review one action",
-			account: signedIn.accountId,
-		});
+		await reviewerIsUnsure(signedIn);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		const thread = await started(signedIn, writer, TITLE);
 		await comesTo(signedIn, thread, "paused");
@@ -1381,16 +1391,26 @@ describe("work threads on the owner's page (#194)", () => {
 		await card(page)
 			.getByRole("button", { name: /^Answer/ })
 			.click();
-		const entry = page.getByRole("listitem", { name: `Writer, for “${TITLE}”` });
-		await entry.getByText(`/work/${thread.bot.id}`).waitFor();
-		await entry.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
-		await opened(page).getByText("Compare vendors").first().waitFor();
-		await opened(page).getByRole("button", { name: "Answer on the Desk" }).click();
 		await works(signedIn, "Cleared.", true);
-		await entry.getByRole("button", { name: "Allow once" }).click();
-		await entry.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+		await opened(page).getByText(`/work/${thread.bot.id}`).waitFor();
+		await opened(page).getByRole("button", { name: "Allow once" }).press("Enter");
 		await opened(page).getByText("Allowed once").waitFor();
 		await opened(page).getByText("Cleared.").waitFor();
+		await page.getByRole("button", { name: "Desk, Nothing waiting" }).click();
+		const answered = page.getByRole("region", { name: /^Answered/ });
+		await answered.getByText(`Writer · Allowed once for “${TITLE}”`).waitFor();
+		await answered.getByText(/^Answered in the thread · /).waitFor();
+
+		await calls(signedIn, WORK_THREAD_NAME, "shell", { command: "rm -rf node_modules" });
+		await reviewerIsUnsure(signedIn);
+		await started(signedIn, writer, "Tidy up");
+		const entry = page.getByRole("listitem", { name: "Writer, for “Tidy up”" });
+		await works(signedIn, "Tidied.", true);
+		await entry.getByRole("button", { name: "Allow once" }).click();
+		await entry.getByText(/^Answered on the Desk · /).waitFor();
+		await entry.getByRole("button", { name: "Open thread “Tidy up”" }).click();
+		await opened(page, "Tidy up").getByText("Allowed once").waitFor();
+		await opened(page, "Tidy up").getByText("Tidied.").waitFor();
 	}, 90_000);
 
 	it("waits for the computer in words, and says when its files weren't saved", async () => {
@@ -1449,9 +1469,11 @@ describe("work threads on the owner's page (#194)", () => {
 						.getByRole("button")
 						.evaluateAll((all) =>
 							all
-								.filter(
-									(each) => each.checkVisibility() && each.getBoundingClientRect().height < 44,
-								)
+								.filter((each) => {
+									const reach = -parseFloat(getComputedStyle(each, "::after").top) || 0;
+									const height = each.getBoundingClientRect().height + 2 * reach;
+									return each.checkVisibility() && !each.closest("[inert]") && height < 44;
+								})
 								.map((each) => each.outerHTML),
 						);
 				await expect.poll(tooSmall).toEqual([]);
@@ -1462,10 +1484,182 @@ describe("work threads on the owner's page (#194)", () => {
 			await opened(page, title).getByText("Acme is the cheapest.").waitFor();
 			expect(await page.getByRole("region", { name: "Conversation with Ditto" }).count()).toBe(0);
 			await fits();
+			const field = opened(page, title).getByRole("textbox", { name: "Message this thread" });
+			await field.fill("Leave Bolt out, and say which of the others ships to Norway.");
+			await opened(page, title).getByRole("button", { name: "Send" }).tap();
+			await opened(page, title).getByText("Queued").waitFor();
+			await fits();
 			await page.getByRole("button", { name: "Back to Ditto" }).click();
 			await page.getByRole("region", { name: "Conversation with Ditto" }).waitFor();
 			await expect.poll(() => isFocused(door(page, title))).toBe(true);
 		},
 		90_000,
 	);
+
+	describe("steered by the owner (#212)", () => {
+		const COMMAND = "rm -rf dist";
+		const FIRST = "Leave Bolt out.";
+
+		const writes = async (signedIn: Owner, id: string, message: string) =>
+			signedIn.context.request.post(threadPath(signedIn, id, "turns"), {
+				data: { message, key: crypto.randomUUID() },
+			});
+
+		async function onComputer() {
+			const signedIn = await setUp();
+			const { context, workspaceId } = signedIn;
+			await computer(context, workspaceId, []);
+			await start(context, workspaceId);
+			onTestFinished(() => stop(context, workspaceId));
+			return signedIn;
+		}
+
+		async function asksToRun(signedIn: Owner) {
+			await calls(signedIn, WORK_THREAD_NAME, "shell", { command: COMMAND });
+			await reviewerIsUnsure(signedIn);
+		}
+
+		const steersOf = async (signedIn: Owner, thread: DelegatedTask) =>
+			(await threadTurns(signedIn, thread.bot.id)).map(({ steered = [] }) =>
+				steered.map(({ message }) => message),
+			);
+
+		it("reads the owner's message at its next step, and answers it in the same turn", async () => {
+			const signedIn = await setUp();
+			const { thread } = await held(signedIn, TITLE);
+			await works(signedIn, "Only Acme, then.", true);
+			expect((await writes(signedIn, thread.id, FIRST)).status()).toBe(202);
+			await releaseWorkersAiTurn(signedIn.accountId);
+			await poll(() => steersOf(signedIn, thread)).toEqual([[FIRST]]);
+			const said = (await askedOf(signedIn, WORK_THREAD_NAME)).at(-1)?.said ?? [];
+			expect(said.at(-1)).toMatchObject({ role: "user", text: FIRST });
+		}, 60_000);
+
+		it("starts no turn for a message, and reads one sent in line with its brief", async () => {
+			const signedIn = await setUp();
+			const others = [];
+			for (const title of ["One", "Two", "Three"]) others.push(await held(signedIn, title));
+			const thread = await started(signedIn, signedIn.botId, TITLE);
+			expect(await standing(signedIn)).toEqual(["running", "running", "running", "place"]);
+			expect((await writes(signedIn, thread.id, FIRST)).status()).toBe(202);
+			expect(await threadTurns(signedIn, thread.bot.id)).toEqual([]);
+
+			await works(signedIn, "Acme.");
+			await works(signedIn, "Acme, without Bolt.", true);
+			if (others[0]) await stops(signedIn, others[0].thread);
+			await poll(() => steersOf(signedIn, thread)).toEqual([[FIRST]]);
+		}, 60_000);
+
+		it("reads what it was sent while it waited for the owner, also after an eviction", async () => {
+			const signedIn = await onComputer();
+			const { context, workspaceId } = signedIn;
+			await asksToRun(signedIn);
+			const thread = await started(signedIn, signedIn.botId, TITLE);
+			await comesTo(signedIn, thread, "paused");
+			await writes(signedIn, thread.id, FIRST);
+			await context.request.post(at(workspaceId, `/__test/late/${thread.bot.id}`), {
+				data: { evict: true },
+			});
+			await comesTo(signedIn, thread, "paused");
+			expect(await steersOf(signedIn, thread)).toEqual([[]]);
+
+			await works(signedIn, "Cleared.");
+			await works(signedIn, "Without Bolt.", true);
+			const [asked] = await approvals(signedIn);
+			if (!asked) throw new Error("The thread asked for nothing");
+			await decide(signedIn, asked);
+			await poll(() => steersOf(signedIn, thread)).toEqual([[FIRST]]);
+			expect(await threadTurns(signedIn, thread.bot.id)).toHaveLength(1);
+		}, 60_000);
+
+		it("has its actions reviewed against what the owner wrote to it", async () => {
+			const signedIn = await onComputer();
+			const { thread } = await held(signedIn, TITLE);
+			await asksToRun(signedIn);
+			await writes(signedIn, thread.id, "Clear the old build first.");
+			await releaseWorkersAiTurn(signedIn.accountId);
+			await comesTo(signedIn, thread, "paused");
+			const reviews = (await workersAiConversations(signedIn.accountId)).filter((said) =>
+				said.some(({ text }) => text.includes("You review one action")),
+			);
+			expect(reviews.at(-1)?.at(-1)?.text).toContain(
+				"The owner then said:\nClear the old build first.",
+			);
+		}, 60_000);
+
+		it("gives back what a stopped thread never read, until the owner lets it go", async () => {
+			const signedIn = await setUp();
+			const { thread } = await held(signedIn, TITLE);
+			await writes(signedIn, thread.id, FIRST);
+			await stops(signedIn, thread);
+			await comesTo(signedIn, thread, "stopped");
+			const left = async () =>
+				((await late(signedIn, thread.bot.id)).queue as Queued[]).map(({ message, steering }) => [
+					message,
+					steering,
+				]);
+			await poll(left).toEqual([[FIRST, undefined]]);
+			expect(await steersOf(signedIn, thread)).toEqual([[]]);
+			expect((await writes(signedIn, thread.id, "More.")).status()).toBe(409);
+
+			const [kept] = (await late(signedIn, thread.bot.id)).queue as Queued[];
+			const discarded = await signedIn.context.request.post(
+				threadPath(signedIn, thread.id, "unsent/discard"),
+				{ data: { ids: [kept?.id] } },
+			);
+			expect(discarded.status()).toBe(204);
+			expect(await left()).toEqual([]);
+		}, 60_000);
+
+		const field = (page: Page) =>
+			opened(page).getByRole("textbox", { name: "Message this thread" });
+
+		it("shows a message as queued until the thread reads it, from the keyboard", async () => {
+			const signedIn = await setUp();
+			const thread = await handedOn(signedIn);
+			const page = await visits(signedIn, `/?workThread=${thread.id}`);
+			await opened(page).getByText("Acme is the cheapest.").waitFor();
+			await works(signedIn, "Only Acme, then.", true);
+			await field(page).focus();
+			await page.keyboard.type(FIRST);
+			await page.keyboard.press("Enter");
+			await opened(page).getByText("Queued").waitFor();
+			expect(await field(page).inputValue()).toBe("");
+			await expect.poll(() => isFocused(field(page))).toBe(true);
+
+			await open(page, `/?workThread=${thread.id}`);
+			await opened(page).getByText("Queued").waitFor();
+			await releaseWorkersAiTurn(signedIn.accountId);
+			await opened(page).getByText("Steered · the thread read it mid-reply").waitFor();
+			await opened(page).getByText("Only Acme, then.").waitFor();
+			expect(await opened(page).getByText("Queued").count()).toBe(0);
+			expect(await opened(page).getByText(FIRST).count()).toBe(1);
+		}, 90_000);
+
+		it("puts what a stopped thread never read back in the field, addressed to its bot", async () => {
+			const signedIn = await setUp();
+			const thread = await handedOn(signedIn);
+			const page = await visits(signedIn, `/?workThread=${thread.id}`);
+			await field(page).fill(FIRST);
+			await field(page).press("Enter");
+			await opened(page).getByText("Queued").waitFor();
+			await opened(page).getByRole("button", { name: "Stop" }).click();
+			await page.getByRole("dialog").getByRole("button", { name: "Stop thread" }).click();
+			const toDitto = opened(page).getByRole("textbox", { name: "Message Ditto" });
+			await expect.poll(() => toDitto.inputValue()).toBe(FIRST);
+			await opened(page).getByText("The thread stopped before reading this").waitFor();
+
+			await open(page, `/?workThread=${thread.id}`);
+			await expect.poll(() => toDitto.inputValue()).toBe(FIRST);
+			await says(signedIn, "Ditto", "Bolt is out.");
+			await toDitto.press("Enter");
+			await opened(page).waitFor({ state: "detached" });
+			await page.getByText("Bolt is out.").waitFor();
+			expect((await turns(signedIn, signedIn.botId)).at(-1)?.message).toBe(FIRST);
+
+			await door(page).click();
+			await opened(page).getByRole("button", { name: "Ask Ditto for more" }).waitFor();
+			expect(await opened(page).getByRole("textbox").count()).toBe(0);
+		}, 90_000);
+	});
 });

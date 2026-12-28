@@ -156,6 +156,7 @@ export interface Queued {
 	queuedAt: string;
 	key?: string;
 	steering?: string;
+	placedAs?: string;
 }
 
 export interface Pending {
@@ -321,6 +322,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	history(before: number | null, reach?: number): Promise<History>;
 	search(query: string): Promise<Found>;
 	steer(id: string): Promise<boolean>;
+	tellWorkThread(workThread: WorkThreadIdentity, message: string, key?: string): Promise<string>;
 	stop(turnId: string): Promise<Queued[]>;
 	discardUnsent(ids: string[]): Promise<void>;
 	override(): Promise<Pair | null>;

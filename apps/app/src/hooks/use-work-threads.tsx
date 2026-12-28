@@ -39,7 +39,6 @@ export function useWorkThreads({
 	marked,
 	onOpen,
 	onClose,
-	onAnswer,
 }: {
 	workspaceId: string;
 	views: readonly WorkThreadView[];
@@ -49,7 +48,6 @@ export function useWorkThreads({
 	marked: (files: TurnPublication[]) => (TurnPublication & { deleted?: boolean })[];
 	onOpen: (id: string, bot: string) => void;
 	onClose: () => void;
-	onAnswer: () => void;
 }) {
 	const now = useNow(
 		TICK_MS,
@@ -97,7 +95,6 @@ export function useWorkThreads({
 			setOpenedByOwner(id);
 			onOpen(id, view.bot);
 		},
-		onAnswer,
 		onStop: stopping.ask,
 	};
 	const view = views.find(({ id }) => id === openedId);

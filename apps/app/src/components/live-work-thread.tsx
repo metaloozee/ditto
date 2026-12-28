@@ -7,6 +7,7 @@ import {
 	sentAt,
 } from "#/components/conversation-history.tsx";
 import { AddedToBrief, ExchangeAfter } from "#/components/exchange.tsx";
+import { QueuedBubble } from "#/components/model-access.tsx";
 import { Conversation } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { ReplyEnded } from "#/components/work-status.tsx";
@@ -18,12 +19,12 @@ import {
 } from "#/components/work-threads.tsx";
 import { MessagesSkeleton } from "#/components/workspace-pending.tsx";
 import { useWorkThreadTalk } from "#/hooks/use-work-thread-talk.ts";
-import type { Exchange } from "#/lib/exchanges.ts";
-import { type WorkThread, workThreadNote } from "#/lib/work-threads.ts";
+import { type Exchange, unsettled } from "#/lib/exchanges.ts";
+import { isOpenThread, type WorkThread, workThreadNote } from "#/lib/work-threads.ts";
 
 type Passed = Pick<
 	ComponentProps<typeof ExchangeAfter>,
-	"access" | "botPair" | "onCheck" | "onGetApp"
+	"access" | "botPair" | "onCheck" | "onGetApp" | "uncertain"
 >;
 
 const noProfile = () => undefined;
@@ -47,6 +48,7 @@ export function LiveWorkThread({
 	approval,
 	reconnect,
 	onResume,
+	onAskBot,
 	...pane
 }: {
 	workspaceId: string;
@@ -57,14 +59,21 @@ export function LiveWorkThread({
 	) => ComponentProps<typeof ExchangeAfter>["publications"];
 	siteRequest: (exchange: Exchange, host: string) => ReactNode;
 	approval: (id: string) => ReactNode;
-	reconnect: (id: string) => ReactNode;
+	reconnect: (id: string, waits: boolean) => ReactNode;
+	onAskBot: (message: string) => Promise<boolean>;
 	onResume: (turn: string, pair: NonNullable<Exchange["pair"]>) => void;
 	thread: WorkThread;
 } & Passed &
-	Omit<ComponentProps<typeof WorkThreadPane>, "messages" | "thread">) {
-	const { access, botPair, onCheck, onGetApp, ...doors } = pane;
+	Omit<
+		ComponentProps<typeof WorkThreadPane>,
+		"messages" | "thread" | "unsent" | "onAskBot" | "onSend" | "onSteer" | "onDiscard"
+	>) {
+	const { access, botPair, onCheck, onGetApp, uncertain, ...doors } = pane;
 	const talk = useWorkThreadTalk(workspaceId, thread.id, onEvent);
 	const { exchanges, replies } = talk;
+	const isOpen = isOpenThread(thread);
+	const unread = isOpen ? [] : talk.queued.filter(({ steering }) => !steering);
+	const unsent = [...unread.map(({ key, message }) => ({ id: key, message })), ...talk.refused];
 	const last = exchanges.at(-1);
 	const rowOf = (exchange: Exchange, index: number): HistoryExchange => ({
 		id: exchange.key,
@@ -83,8 +92,8 @@ export function LiveWorkThread({
 					publications={marked(exchange.publications ?? [])}
 					siteRequest={({ host }) => siteRequest(exchange, host)}
 					approval={({ id }) => approval(id)}
-					uncertain={() => null}
-					reconnect={reconnect}
+					uncertain={uncertain}
+					reconnect={(id) => reconnect(id, unsettled(exchange))}
 					onGetApp={onGetApp}
 					name="the thread"
 					onViewProfile={noProfile}
@@ -129,6 +138,15 @@ export function LiveWorkThread({
 						</Conversation>
 					</MessageScrollerItem>
 				)}
+				{talk.queued
+					.filter((each) => !unread.includes(each))
+					.map(({ key, message }) => (
+						<MessageScrollerItem key={key} messageId={key}>
+							<Conversation>
+								<QueuedBubble>{message}</QueuedBubble>
+							</Conversation>
+						</MessageScrollerItem>
+					))}
 				{(workThreadNote(thread) || !isStopSaid || !isResultSaid) && (
 					<MessageScrollerItem messageId="standing">
 						<Conversation>
@@ -140,5 +158,21 @@ export function LiveWorkThread({
 				)}
 			</ConversationHistory>
 		);
-	return <WorkThreadPane {...doors} thread={thread} messages={messages} />;
+	const send = (message: string) => void talk.send(message);
+	return (
+		<WorkThreadPane
+			{...doors}
+			thread={thread}
+			messages={messages}
+			unsent={unsent}
+			onSend={send}
+			onSteer={send}
+			onDiscard={(ids) => void talk.discard(ids)}
+			onAskBot={(message) => {
+				void onAskBot(message).then((isSent) => {
+					if (isSent) void talk.discard(unsent.map(({ id }) => id));
+				});
+			}}
+		/>
+	);
 }

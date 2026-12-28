@@ -300,6 +300,10 @@ export interface ReconnectAnswered {
 	signedInAs?: string;
 }
 
+export interface AskedToReconnect extends Pick<ReconnectRequest, "bot" | "connection"> {
+	workThread?: string;
+}
+
 export interface ReconnectRequest extends Partial<Omit<ReconnectAnswered, "status">> {
 	id: string;
 	bot: string;
@@ -1059,7 +1063,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	stopAppWork(turn: string): void;
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];
-	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;
+	askedToReconnect(request: string): AskedToReconnect | null;
 	appReconnected(done: Reconnected): Promise<void>;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
