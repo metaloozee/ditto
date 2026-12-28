@@ -320,6 +320,15 @@ describe("the private repositories preview", () => {
 	};
 	const focused = (target: Locator) =>
 		target.evaluate((element) => element === document.activeElement);
+	const sheetKeepsFocus = async (page: Page, sheet: Locator) => {
+		await expect.poll(() => focused(sheet)).toBe(true);
+		await page.evaluate(
+			() =>
+				new Promise<void>((settled) => {
+					requestAnimationFrame(() => requestAnimationFrame(() => settled()));
+				}),
+		);
+	};
 
 	it("connects GitHub, adds private code and disconnects both at once, from the keyboard", async () => {
 		const page = await preview("new");
@@ -336,6 +345,7 @@ describe("the private repositories preview", () => {
 		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
 		await page.keyboard.press("Enter");
 		await sheet.getByText("20 private repositories").waitFor();
+		await sheetKeepsFocus(page, sheet);
 		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
 		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
 		await ask.waitFor({ state: "hidden" });
