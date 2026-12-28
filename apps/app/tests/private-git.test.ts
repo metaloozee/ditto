@@ -53,7 +53,10 @@ function open(allowed = true) {
 	return { asked, sent, pass, push };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
 
 it("adds the token on the way to GitHub and returns nothing that holds it", async () => {
 	const { pass, sent } = open();
@@ -80,6 +83,23 @@ it.each([
 	const { pass, sent } = open();
 	expect((await pass(path)).status).toBe(403);
 	expect(sent).toEqual([]);
+});
+
+it("tells Git why when the workspace can't be asked", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const answer = await passGitRequest(
+		new Request(`http://${PRIVATE_GIT_HOST}/octo/app.git/info/refs?service=git-upload-pack`, {
+			headers: { [JOB_HEADER]: "job-1" },
+		}),
+		{
+			open: async () => {
+				throw new Error("Network connection lost.");
+			},
+			github: "https://github.test",
+		},
+	);
+	expect(answer.status).toBe(403);
+	expect(await answer.text()).toContain("Try again in a moment");
 });
 
 it("sends nothing for a refused or an unnamed command", async () => {

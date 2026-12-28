@@ -33,6 +33,7 @@ export type GitRefusal =
 	| "not-added"
 	| "not-chosen"
 	| "no-permission"
+	| "not-answered"
 	| "unavailable";
 
 export const isCommit = (text: string) => COMMIT.test(text);
@@ -56,6 +57,7 @@ const WHY_REFUSED: Record<GitRefusal, (repository: string) => string> = {
 	"not-chosen": (repository) =>
 		`the owner didn't choose ${repository} for Ditto on GitHub. They do that on the Apps page, under GitHub, with Change repositories.`,
 	"no-permission": (repository) => `the owner's GitHub account can't use ${repository} any more.`,
+	"not-answered": () => "Ditto couldn't check this request. Try again in a moment.",
 	unavailable: () => "GitHub isn't answering. Try again in a moment.",
 };
 
@@ -170,7 +172,12 @@ export async function passGitRequest(request: Request, gate: Gate): Promise<Resp
 		body = continued(opening.read, body);
 	}
 
-	const answer = await gate.open({ ...git, job, ...(push && { push }) });
+	const answer = await gate
+		.open({ ...git, job, ...(push && { push }) })
+		.catch((error: unknown): GitAnswer => {
+			console.error("Asking the workspace about a Git request failed", error);
+			return { refused: "not-answered" };
+		});
 	if ("refused" in answer) {
 		await body?.cancel().catch(() => {});
 		return refused(403, whyGitRefused(answer.refused, git.repository));
