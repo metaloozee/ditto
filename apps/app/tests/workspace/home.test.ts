@@ -1450,6 +1450,7 @@ describe("the schedules preview", () => {
 
 	it("puts the mark on the phone's sidebar button, beside the Desk's count", async () => {
 		const page = await preview("unread and busy, collapsed", PHONE);
+		await phoneSidebar(page);
 		const trigger = page.getByRole("button", {
 			name: "Toggle Sidebar · 1 request waiting on the Desk · New messages",
 			exact: true,
