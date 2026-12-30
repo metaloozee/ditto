@@ -231,7 +231,7 @@ export function SettingsView({
 	return (
 		<div className="flex h-dvh bg-ground">
 			<SettingsNav
-				sections={SETTINGS_SECTIONS.filter((each) => each !== "schedules" || panels?.schedules)}
+				sections={SETTINGS_SECTIONS}
 				section={section}
 				onOpen={onOpen}
 				onSignOut={onSignOut}

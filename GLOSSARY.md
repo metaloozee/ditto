@@ -139,7 +139,7 @@ _Avoid_: Avatar, icon
 
 **Bot panel**
 
-The panel beside a conversation that opens from a bot's face or a group thread's name. It holds the shared computer, with the bot's settings and memory or the thread's members.
+The panel beside a conversation that opens from a bot's face or a group thread's name. It holds the shared computer, with the bot's settings, memory and schedules or the thread's members.
 _Avoid_: Right panel, right sidebar
 
 **Shared computer**

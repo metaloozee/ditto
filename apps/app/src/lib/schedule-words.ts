@@ -134,6 +134,27 @@ export function scheduleNews(schedule: ScheduleView, now: number): ScheduleNews[
 	return news;
 }
 
+export function placeOfSkips(
+	schedules: readonly ScheduleView[],
+	turns: readonly {
+		key: string;
+		at: string;
+		schedule?: { id: string };
+		reportsOnSchedule?: { id: string };
+	}[],
+): { schedule: ScheduleView; after: string; isNewest: boolean }[] {
+	return schedules.flatMap((schedule) => {
+		const due = Date.parse(schedule.last?.skipped?.due ?? "");
+		const isBefore = ({ at }: { at: string }) => Date.parse(at) <= due;
+		const after = turns.filter(isBefore).at(-1)?.key;
+		if (after === undefined) return [];
+		const newest = turns
+			.filter((turn) => (turn.schedule ?? turn.reportsOnSchedule)?.id === schedule.id)
+			.at(-1);
+		return [{ schedule, after, isNewest: !newest || isBefore(newest) }];
+	});
+}
+
 export function newestRuns(
 	turns: readonly {
 		key: string;

@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Schedule, ScheduleView, Turn } from "../../src/bot-rpc.ts";
@@ -52,8 +53,8 @@ const LISTED = "What is planned?";
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
-async function setUp() {
-	const signedIn = await owner();
+async function setUp(browser: Parameters<typeof owner>[0] = {}) {
+	const signedIn = await owner(browser);
 	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
 	await scopeWorkersAiAccount(signedIn.accountId);
 	await useIncluded(signedIn.context);
@@ -612,7 +613,7 @@ describe("work that repeats", () => {
 		expect(await standings(signedIn)).toEqual(["failed", "stopped", "failed", "failed", "told"]);
 		const told = (await runs(signedIn)).at(-1)?.reply;
 		expect(told).toContain("last 3 runs in a row failed");
-		expect(told).toContain(`${EVERY_WEEKDAY_IN_WORDS} (${ZONE})`);
+		expect(told).toContain("Choose Resume to start it again, or Delete to end it for good.");
 		expect(await onlySchedule(signedIn)).toMatchObject({
 			next: null,
 			alarm: null,
@@ -1050,4 +1051,171 @@ describe("the lists of schedules", () => {
 		expect(await listOf(signedIn)).toMatchObject([{ id, going: false }]);
 		expect((await listOf(signedIn))[0]).not.toHaveProperty("paused");
 	});
+});
+
+const runCards = (page: Page) =>
+	page.getByRole("group", { name: `Scheduled: ${WHAT}`, exact: true });
+const act = (within: Pick<Page, "getByRole">, name: string) =>
+	within.getByRole("button", { name: `${name} “${WHAT}”`, exact: true });
+
+async function comeBackTo(page: Page) {
+	await setVisibility(page, "hidden");
+	await setVisibility(page, "visible");
+}
+
+const IN_NEW_YORK = { reducedMotion: "reduce", timezoneId: ZONE } as const;
+
+describe("schedules on the page", () => {
+	it("shows one in the conversation, the panel and Settings, and a change in one in the others", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { context } = signedIn;
+		const page = await context.newPage();
+		await open(page, "/?panel=computer");
+		await page.getByRole("tab", { name: "Schedules" }).click();
+		const panel = page.getByRole("tabpanel", { name: "Schedules" });
+		await panel.getByText("No schedules yet").waitFor();
+
+		const { id } = await repeated(signedIn);
+		const row = panel.getByRole("button", { name: WHAT, expanded: false });
+		await row.getByText(`E${EVERY_WEEKDAY_IN_WORDS.slice(1)}, New York time`).waitFor();
+		await row.click();
+		await panel.getByText(`“${ASKED_TO_REPEAT}”`).waitFor();
+		await panel.getByText("None yet").waitFor();
+
+		await says(signedIn, "The old build is gone.");
+		await makeDue(signedIn, id);
+		const card = runCards(page);
+		await card.getByText("The old build is gone.").waitFor();
+		await panel.getByText(/^Today, .* finished$/).waitFor();
+		const sent = page.locator("[data-variant=sent]");
+		expect(await sent.allInnerTexts()).toEqual([ASKED_TO_REPEAT]);
+		await act(card, "Pause").waitFor();
+		await act(card, "Delete").waitFor();
+		expect(await card.getByRole("button").count()).toBe(2);
+
+		const settings = await context.newPage();
+		await open(settings, "/settings");
+		await settings.getByRole("link", { name: "Schedules" }).click();
+		const ofDitto = settings.getByRole("region", { name: "Ditto", exact: true });
+		await ofDitto.getByRole("button", { name: WHAT, expanded: false }).click();
+
+		await act(card, "Pause").click();
+		await act(card, "Resume").waitFor();
+		await panel.getByText(/^Paused since today/).waitFor();
+		await comeBackTo(settings);
+		await ofDitto.getByText(/^Paused since today/).waitFor();
+
+		await act(ofDitto, "Resume").click();
+		await act(ofDitto, "Pause").waitFor();
+		await comeBackTo(page);
+		await act(card, "Pause").waitFor();
+		await act(panel, "Pause").click();
+		await act(panel, "Resume").waitFor();
+		await page.reload();
+		await act(card, "Resume").waitFor();
+		await page.getByRole("tab", { name: "Schedules" }).click();
+		await panel.getByText(/^Paused since today/).waitFor();
+
+		await act(ofDitto, "Delete").click();
+		await settings.getByRole("button", { name: "Delete schedule" }).click();
+		await settings.getByText("No schedules yet").waitFor();
+		await comeBackTo(page);
+		await panel.getByText("No schedules yet").waitFor();
+		await expect.poll(() => card.getByRole("button").count()).toBe(0);
+		await card.getByText("The old build is gone.").waitFor();
+		await settings.reload();
+		await settings.getByText("No schedules yet").waitFor();
+	}, 90_000);
+
+	it("says why one paused itself on its newest card, and resumes it there", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { id } = await repeated(signedIn);
+		for (const count of [1, 2, 3]) {
+			await refusesNext(signedIn);
+			await makeDue(signedIn, id);
+			await poll(async () => (await onlySchedule(signedIn)).failures).toBe(count);
+		}
+		const page = await signedIn.context.newPage();
+		await open(page, "/?panel=computer");
+		await expect.poll(() => runCards(page).count()).toBe(4);
+		const notice = runCards(page).last();
+		await notice.getByText(/last 3 runs in a row failed/).waitFor();
+		await page.getByRole("tab", { name: "Schedules" }).click();
+		await page.getByText(/^Paused after three failed runs in a row\./).waitFor();
+		await expect.poll(() => runCards(page).getByRole("button").count()).toBe(2);
+		await act(notice, "Resume").click();
+		await act(notice, "Pause").waitFor();
+		await page.reload();
+		await act(notice, "Pause").waitFor();
+	}, 90_000);
+
+	it("shows a skipped run, then the result its work thread reports, as the schedule's", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { accountId, context } = signedIn;
+		const { id } = await repeated(signedIn);
+		const page = await context.newPage();
+		await open(page, "/");
+		const by = (bot: string, reply: Parameters<typeof replyToNextTurnOf>[1]) =>
+			replyToNextTurnOf(bot, reply, accountId);
+		await by("Ditto", {
+			calls: [
+				{ name: "start_work_thread", arguments: { title: "Prices", brief: "Compare prices." } },
+			],
+		});
+		await by("Ditto", { deltas: ["It's under way."] });
+		await by(WORK_THREAD_NAME, { deltas: ["Acme is cheapest."], hold: true });
+		await makeDue(signedIn, id);
+		await runCards(page).getByText("It's under way.").waitFor();
+		await makeDue(signedIn, id);
+		await poll(() => lastOf(signedIn)).toMatchObject({ skipped: { because: "handed-on" } });
+		const skipped = runCards(page).filter({ hasText: "Skipped today" });
+		await skipped
+			.getByText(/because the thread the last run started was still open\.$/)
+			.waitFor({ timeout: 10_000 });
+		await act(skipped, "Pause").waitFor();
+		expect(await act(page, "Pause").count()).toBe(1);
+
+		const findings = [{ criterion: 1, met: true, quote: "Acme is cheapest" }];
+		await by("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+		});
+		await by("Ditto", { deltas: ["Acme is cheapest, as you scheduled."] });
+		await releaseWorkersAiTurn(accountId);
+		const report = runCards(page).filter({ hasText: "as you scheduled" });
+		await report.getByText(/from the run today, /).waitFor();
+		await act(report, "Pause").waitFor();
+		expect(await act(page, "Pause").count()).toBe(1);
+		expect(await page.locator("[data-variant=sent]").allInnerTexts()).toEqual([ASKED_TO_REPEAT]);
+	}, 90_000);
+
+	it("never gives the owner a run's words, in find, in memory or in what a request is for", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { context } = signedIn;
+		const { id } = await repeated(signedIn);
+		const page = await context.newPage();
+		await open(page, "/");
+		const fact = "Ana prefers calls in the morning.";
+		await calls(signedIn, { name: "remember", arguments: { text: fact } });
+		await calls(signedIn, { name: "shell", arguments: { command: "rm -rf build" } });
+		await says(signedIn, "I'm not sure.");
+		await makeDue(signedIn, id);
+		await page.getByText(`for “${WHAT}”`).waitFor();
+		await page.getByRole("region", { name: "Approval request" }).waitFor();
+		const ditto = page.getByRole("link", { name: /^Ditto/ });
+		await ditto.getByText(WHAT, { exact: true }).waitFor();
+		expect(await ditto.getByText(ASKED_TO_REPEAT).count()).toBe(0);
+
+		await page.getByRole("button", { name: "Find in Ditto’s messages and memory" }).click();
+		const find = page.getByRole("search", { name: "Find in Ditto’s conversation" });
+		await find.getByRole("textbox").fill("call Ana");
+		await find.getByText(/^1 of/).waitFor();
+		await page
+			.locator("[data-highlighted]")
+			.filter({ has: runCards(page) })
+			.waitFor();
+		await find.getByRole("textbox").fill("prefers calls");
+		await find.getByRole("button", { name: /in memory/ }).click();
+		await page.getByText(/from scheduled work, Today/).waitFor();
+		expect(await page.getByText(/from your message/i).count()).toBe(0);
+	}, 90_000);
 });

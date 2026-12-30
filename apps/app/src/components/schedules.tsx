@@ -43,10 +43,15 @@ export interface Clock {
 
 type Change = "pause" | "resume" | "run";
 
+type Changes<Shown> = Record<Exclude<Change, "run">, (schedule: Shown) => Answer> & {
+	run?: (schedule: Shown) => Answer;
+};
+
 export interface ScheduleDoors<Shown extends ScheduleView = ScheduleView> {
 	busy?: { id: string; change: Change };
-	onChange: (change: Change, schedule: Shown) => void;
-	onEdit: (schedule: Shown) => void;
+	onChange: (change: Exclude<Change, "run">, schedule: Shown) => void;
+	onRun?: (schedule: Shown) => void;
+	onEdit?: (schedule: Shown) => void;
 	onDelete: (schedule: Shown) => void;
 }
 
@@ -60,8 +65,8 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	onDelete,
 	startsWith,
 }: Clock & {
-	changes: Record<Change, (schedule: Shown) => Answer>;
-	onSave: (schedule: Shown, edit: ScheduleEdit) => Answer;
+	changes: Changes<Shown>;
+	onSave?: (schedule: Shown, edit: ScheduleEdit) => Answer;
 	onDelete: (schedule: Shown) => Answer;
 	startsWith?: { sheet: "edit" | "delete"; schedule: Shown };
 }): { doors: ScheduleDoors<Shown>; sheets: ReactNode } {
@@ -83,19 +88,22 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	const tellRefused = (description: string) =>
 		toast({ id: "schedule-refused", state: "error", message: "Nothing changed", description });
 	const name = asked?.schedule.what ?? "";
+	const { run } = changes;
+	const make = (change: Change, by: (schedule: Shown) => Answer, schedule: Shown) => {
+		if (busy) return;
+		setBusy({ id: schedule.id, change });
+		void by(schedule).then((refused) => {
+			setBusy(undefined);
+			if (refused) tellRefused(refused);
+		});
+	};
 	return {
 		doors: {
 			busy,
-			onEdit: ask("edit"),
+			onEdit: onSave && ask("edit"),
 			onDelete: ask("delete"),
-			onChange: (change, schedule) => {
-				if (busy) return;
-				setBusy({ id: schedule.id, change });
-				void changes[change](schedule).then((refused) => {
-					setBusy(undefined);
-					if (refused) tellRefused(refused);
-				});
-			},
+			onChange: (change, schedule) => make(change, changes[change], schedule),
+			onRun: run && ((schedule) => make("run", run, schedule)),
 		},
 		sheets: (
 			<>
@@ -105,7 +113,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 					finalFocus={backTo}
 					title="Edit schedule"
 				>
-					{asked && (
+					{asked && onSave && (
 						<ScheduleForm
 							key={asked.schedule.id}
 							schedule={asked.schedule}
@@ -171,6 +179,7 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 	isInList?: boolean;
 }) {
 	const { id, what, paused, going } = schedule;
+	const { onRun, onEdit } = doors;
 	const isBusy = (change: Change) => doors.busy?.id === id && doors.busy.change === change;
 	const about = <span className="sr-only"> “{what}”</span>;
 	const isTooLate = isPastItsTime(schedule, now);
@@ -189,20 +198,22 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 							{about}
 						</Button>
 					)}
-					{isInList && (
+					{isInList && onRun && (
 						<Button
 							variant="outline"
 							loading={isBusy("run")}
 							aria-disabled={going || undefined}
 							className="aria-disabled:cursor-default aria-disabled:opacity-50"
-							onClick={() => !going && doors.onChange("run", schedule)}
+							onClick={() => !going && onRun(schedule)}
 						>
 							Run now{about}
 						</Button>
 					)}
-					<Button variant="outline" onClick={() => doors.onEdit(schedule)}>
-						Edit{about}
-					</Button>
+					{onEdit && (
+						<Button variant="outline" onClick={() => onEdit(schedule)}>
+							Edit{about}
+						</Button>
+					)}
 				</>
 			)}
 			<Button

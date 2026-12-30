@@ -58,6 +58,8 @@ import {
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { PushApprovalRequest } from "#/components/push-requests.tsx";
+import { SkippedRunCard } from "#/components/scheduled-run.tsx";
+import { BotSchedules } from "#/components/schedules.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -85,6 +87,7 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
+import { useBotSchedules } from "#/hooks/use-schedules.tsx";
 import { useVisible } from "#/hooks/use-visible.ts";
 import { useWorkThreads } from "#/hooks/use-work-threads.tsx";
 import { approvalOf } from "#/lib/app-changes.ts";
@@ -123,6 +126,7 @@ import {
 import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
 import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
+import { newestRuns, placeOfSkips } from "#/lib/schedule-words.ts";
 import {
 	changeSiteRequest,
 	readPastedList,
@@ -292,8 +296,8 @@ function useFound(workspaceId: string, botId: string, query: string, hidesResult
 				setFound({
 					status: answer ? "done" : "failed",
 					messages: hidesResults
-						? messages.filter(({ speaker }) => speaker !== "requester" && speaker !== "schedule")
-						: messages.filter(({ speaker }) => speaker !== "schedule"),
+						? messages.filter(({ speaker }) => speaker !== "requester")
+						: messages,
 					memory: memory ?? [],
 				});
 			});
@@ -1356,6 +1360,42 @@ function Home() {
 					)
 			: [];
 
+	const latestRun = started.at(-1);
+	const schedules = useBotSchedules({
+		workspaceId,
+		bot: botId,
+		enabled:
+			ready &&
+			!inThread &&
+			(panel === "computer" ||
+				started.some(({ schedule, reportsOnSchedule }) => schedule ?? reportsOnSchedule)),
+		moved: `${latestRun?.id} ${latestRun?.status}`,
+	});
+	const newestRunKeys = newestRuns(started);
+	const skips = placeOfSkips(schedules.listed ?? [], started);
+	const standingOf = ({ key, schedule, reportsOnSchedule }: Exchange) => {
+		const id = (schedule ?? reportsOnSchedule)?.id;
+		const isSkipNewer = skips.some((each) => each.schedule.id === id && each.isNewest);
+		return newestRunKeys.has(key) && !isSkipNewer
+			? schedules.listed?.find((each) => each.id === id)
+			: undefined;
+	};
+	const skippedAfter = (key: string) =>
+		skips
+			.filter(({ after }) => after === key)
+			.map(({ schedule, isNewest }) => (
+				<MessageScrollerItem key={`skipped:${schedule.id}`} messageId={`skipped:${schedule.id}`}>
+					<Conversation>
+						<SkippedRunCard
+							schedule={schedule}
+							isNewest={isNewest}
+							doors={schedules.doors}
+							now={schedules.now}
+						/>
+					</Conversation>
+				</MessageScrollerItem>
+			));
+
 	const showsRequests = botId !== ditto.id;
 	const hidesMessage = ({ result, schedule }: Exchange) =>
 		schedule !== undefined || (result !== undefined && (result.workThread || !showsRequests));
@@ -1388,7 +1428,11 @@ function Home() {
 			caption: captionOf(exchange),
 			replies: [],
 			...sentAt(exchange.at),
-			following: [threadCards.after(exchange.key), ...followingOf(exchange.key)],
+			following: [
+				threadCards.after(exchange.key),
+				...followingOf(exchange.key),
+				...skippedAfter(exchange.key),
+			],
 			after: (
 				<ExchangeAfter
 					exchange={exchange}
@@ -1415,6 +1459,11 @@ function Home() {
 					onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
 					access={access}
 					botPair={override ?? view.defaultPair ?? undefined}
+					schedule={{
+						stillThere: standingOf(exchange),
+						doors: schedules.doors,
+						now: schedules.now,
+					}}
 					link={link}
 					onRetry={() => socket.current?.retry()}
 					onResume={(pair) => void resume(botId, exchange.id, pair)}
@@ -1596,6 +1645,22 @@ function Home() {
 									/>
 								),
 							},
+							{
+								id: "schedules" as const,
+								label: "Schedules",
+								count: schedules.listed?.length,
+								content: (
+									<BotSchedules
+										key={botId}
+										bot={name}
+										schedules={schedules.listed}
+										doors={schedules.doors}
+										onRetry={schedules.retry}
+										here={schedules.here}
+										now={schedules.now}
+									/>
+								),
+							},
 						]),
 			]}
 			onSignOut={() => void signOut()}
@@ -1706,6 +1771,7 @@ function Home() {
 					/>
 					{threads.sheets}
 					{workThreads.sheet}
+					{schedules.sheets}
 				</>
 			}
 			panelActions={threads.panelActions}
