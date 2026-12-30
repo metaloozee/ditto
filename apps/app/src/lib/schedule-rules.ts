@@ -1,4 +1,5 @@
-import { type RepeatingRule, type Weekday, WEEKDAYS } from "./bot-rpc.ts";
+import { type RepeatingRule, type Weekday, WEEKDAYS } from "#/bot-rpc.ts";
+
 import { instantAt } from "./schedule-times.ts";
 
 const MINUTES_A_DAY = 24 * 60;
@@ -7,7 +8,7 @@ const SHORTEST_GAP_MS = SHORTEST_GAP_MINUTES * 60_000;
 const DAY_MS = MINUTES_A_DAY * 60_000;
 const LONGEST_WAIT_DAYS = 64;
 const LEAP_CYCLE_DAYS = 4 * 365 + 1;
-const LAST_DAY = 31;
+export const LAST_DAY = 31;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface RuleOrder {
@@ -127,10 +128,10 @@ const ORDINAL_ENDINGS: Partial<Record<Intl.LDMLPluralRule, string>> = {
 	few: "rd",
 };
 
-const ordinal = (day: number) =>
+export const ordinal = (day: number) =>
 	`${day}${ORDINAL_ENDINGS[new Intl.PluralRules("en-US", { type: "ordinal" }).select(day)] ?? "th"}`;
 
-function clockInWords(time: string): string {
+export function clockInWords(time: string): string {
 	const hour = Number(time.slice(0, 2));
 	return `${hour % 12 || 12}:${time.slice(3)} ${hour < 12 ? "AM" : "PM"}`;
 }

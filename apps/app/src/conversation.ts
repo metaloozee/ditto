@@ -46,8 +46,8 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
+import { timeIn } from "./lib/schedule-times.ts";
 import { plainText } from "./plain-text.ts";
-import { timeIn } from "./schedule-times.ts";
 import type { ToolOutcome } from "./tool-answer.ts";
 import { COMMAND_SECONDS, SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 

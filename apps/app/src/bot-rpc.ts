@@ -120,6 +120,14 @@ export interface Schedule extends DrawnFrom {
 	createdAt: string;
 }
 
+export interface ScheduleView extends Pick<
+	Schedule,
+	"id" | "what" | "asked" | "zone" | "when" | "next" | "last" | "paused" | "createdAt"
+> {
+	rule?: string;
+	going: boolean;
+}
+
 export interface ScheduledRun extends DrawnFrom {
 	id: string;
 	schedule: string;

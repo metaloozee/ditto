@@ -5,7 +5,7 @@ import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema"
 import type { BotApps } from "./app-rpc.ts";
 import type { JoinedResult, Turn, TurnSchedule, TurnSteer } from "./bot-rpc.ts";
 import { labelOf } from "./lib/apps.ts";
-import { timeIn } from "./schedule-times.ts";
+import { timeIn } from "./lib/schedule-times.ts";
 import { answer } from "./tool-answer.ts";
 import { requiredFiles, type WorkThreadOrders, workThreadTools } from "./work-thread-tools.ts";
 import {

@@ -2,8 +2,8 @@ import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { RepeatingRule, Schedule } from "../src/bot-rpc.ts";
-import { nextRun, readRule, ruleInWords } from "../src/schedule-rules.ts";
-import { instantAt, timeIn, timeZoneNamed } from "../src/schedule-times.ts";
+import { nextRun, readRule, ruleInWords } from "../src/lib/schedule-rules.ts";
+import { instantAt, timeIn, timeZoneNamed } from "../src/lib/schedule-times.ts";
 import { Schedules } from "../src/schedules.ts";
 import { memoryStorage } from "./memory-storage.ts";
 

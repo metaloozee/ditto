@@ -2,7 +2,7 @@ import { defineTool, type PromptSection, type ToolRegistration } from "@earendil
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
 import { isStartedByOwner, type Turn, WEEKDAYS } from "./bot-rpc.ts";
-import type { RuleOrder } from "./schedule-rules.ts";
+import type { RuleOrder } from "./lib/schedule-rules.ts";
 import { FAILURES_BEFORE_PAUSE, SCHEDULED_WORK_LENGTH } from "./schedules.ts";
 import { answer } from "./tool-answer.ts";
 

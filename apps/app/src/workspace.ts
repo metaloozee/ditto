@@ -60,6 +60,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { argumentsAsSent } from "./lib/outgoing-mail.ts";
+import { timeZoneNamed } from "./lib/schedule-times.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
@@ -85,7 +86,6 @@ import {
 	readPullRequestAsked,
 	refusalIn,
 } from "./pull-requests.ts";
-import { timeZoneNamed } from "./schedule-times.ts";
 import { MAX_SCHEDULES } from "./schedules.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";

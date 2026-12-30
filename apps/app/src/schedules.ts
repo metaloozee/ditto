@@ -1,5 +1,5 @@
 import type { RunEnd, Schedule, ScheduledRun, StillGoing } from "./bot-rpc.ts";
-import { nextRun, ruleInWords } from "./schedule-rules.ts";
+import { nextRun, ruleInWords } from "./lib/schedule-rules.ts";
 import type { TransactionalKv } from "./timeline.ts";
 
 export const MAX_SCHEDULES = 20;
