@@ -1369,7 +1369,13 @@ function Home() {
 			!inThread &&
 			(panel === "computer" ||
 				started.some(({ schedule, reportsOnSchedule }) => schedule ?? reportsOnSchedule)),
-		moved: `${latestRun?.id} ${latestRun?.status}`,
+		moved: [
+			latestRun?.id,
+			latestRun?.status,
+			...desk.pausedSchedules
+				.filter(({ bot }) => bot === botId)
+				.map(({ schedule }) => `${schedule.id} ${schedule.paused?.at}`),
+		].join(" "),
 	});
 	const newestRunKeys = newestRuns(started);
 	const skips = placeOfSkips(schedules.listed ?? [], started);

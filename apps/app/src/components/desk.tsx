@@ -2,7 +2,6 @@ import { ArrowRight01Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef } from "react";
 
-import type { ScheduleView } from "#/bot-rpc.ts";
 import {
 	AppApprovalRequest,
 	type ReconnectAnswer,
@@ -14,7 +13,11 @@ import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { PushApprovalRequest, UncertainPushRequest } from "#/components/push-requests.tsx";
-import { PausedScheduleCard, type ScheduleDoors } from "#/components/schedules.tsx";
+import {
+	PausedScheduleCard,
+	type ScheduleDoors,
+	type TeamSchedule,
+} from "#/components/schedules.tsx";
 import {
 	type PrivateCodeAtRisk,
 	type SiteRequestState,
@@ -62,10 +65,10 @@ interface Base {
 
 interface PausedOnDesk {
 	kind: "schedule";
-	schedule: ScheduleView;
+	schedule: TeamSchedule;
 	since: string;
 	now: number;
-	doors: ScheduleDoors;
+	doors: ScheduleDoors<TeamSchedule>;
 }
 
 export type DeskRequest = Base &
@@ -403,7 +406,14 @@ export function Desk({
 					</EmptyPane>
 				)}
 				{oldest.length > 0 && (
-					<ul aria-label="Requests" className="flex flex-col gap-8">
+					<ul
+						aria-label={
+							oldest.some(({ kind }) => kind === "schedule")
+								? "Requests and paused schedules"
+								: "Requests"
+						}
+						className="flex flex-col gap-8"
+					>
 						{oldest.map((request) => (
 							<Entry key={request.id} request={request} handlers={handlers} />
 						))}

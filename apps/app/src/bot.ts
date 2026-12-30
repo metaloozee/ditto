@@ -2459,7 +2459,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #tellSchedulesHeldNow(): Promise<void> {
-		await this.#passHold("tell-schedules");
 		if ((await this.#tellSchedulesHeld()) === undefined) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(SCHEDULES_HELD));
 		}
@@ -2814,9 +2813,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const standing = await this.#standingOfRun(run);
 		if ("going" in standing) return standing.going;
 		const notice = { id: pauseNoticeOf(run) };
-		const mayPause = standing.outcome === "failed";
 		const before = this.#schedules.get(id);
-		const mayChangeDesk = mayPause || (before !== undefined && pausedItself(before));
+		if (!before || before.last?.outcome) return undefined;
+		const mayPause = standing.outcome === "failed";
+		const mayChangeDesk = mayPause || pausedItself(before);
 		if (mayPause) await this.#tellWroteLater(notice);
 		if (mayChangeDesk) await this.#tellSchedulesHeldLater();
 		let told: Turn | undefined;
@@ -2831,7 +2831,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (told) this.#broadcast({ type: "turn", turn: told });
 		if (mayPause) await this.#tellWroteNow(notice);
-		if (mayChangeDesk) await this.#tellSchedulesHeldNow();
+		if (mayChangeDesk) {
+			await this.#passHold("tell-schedules");
+			await this.#tellSchedulesHeldNow();
+		}
 		return undefined;
 	}
 

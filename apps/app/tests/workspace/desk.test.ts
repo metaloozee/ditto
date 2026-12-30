@@ -1,13 +1,23 @@
-import type { Page } from "playwright";
+import type { BrowserContextOptions, Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import type { Turn } from "../../src/bot-rpc.ts";
+import type { Schedule, Turn } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { WORK_THREAD_NAME } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
-import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	deleteBot,
+	evictBot,
+	holdBot,
+	owner,
+	post,
+	watchEvery,
+} from "../models/owner.ts";
 import { address, call, gitHubApp, withCode } from "../models/private-code.ts";
 import {
 	failNextWorkersAiRequest,
@@ -1132,5 +1142,165 @@ describe("a work thread's pull request (#213)", () => {
 				),
 			).toHaveLength(1);
 		},
+	);
+});
+
+describe("a schedule that paused itself (#216)", () => {
+	const EVERY_DAY = { every: "day", times: ["09:00"] };
+
+	async function setUpWithWriter(browser: BrowserContextOptions = {}) {
+		const signedIn = await owner({
+			reducedMotion: "reduce",
+			timezoneId: "Europe/London",
+			...browser,
+		});
+		onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
+		await scopeWorkersAiAccount(signedIn.accountId);
+		await useIncluded(signedIn.context);
+		const writer = await addSpecialist(signedIn.context, signedIn.workspaceId, "Writer");
+		return { ...signedIn, writer };
+	}
+
+	async function keptBy({ context, workspaceId }: Owner, bot: string, what: string) {
+		const response = await context.request.get(`${botPath(workspaceId, bot)}/__test/schedules`);
+		const found = ((await response.json()) as Schedule[]).find((each) => each.what === what);
+		if (!found) throw new Error(`Nothing is scheduled to ${what}`);
+		return found;
+	}
+
+	async function schedule(signedIn: Owner, [bot, name]: [string, string], what: string) {
+		const { context, workspaceId, accountId } = signedIn;
+		const order = { name: "schedule", arguments: { what, repeat: EVERY_DAY } };
+		await replyToNextTurnOf(name, { calls: [order] }, accountId);
+		await says(signedIn, name, "It's set.");
+		const asked = await context.request.post(`${botPath(workspaceId, bot)}/turns`, {
+			data: { message: `Every day at 9: ${what}`, zone: "Europe/London" },
+		});
+		await asked.text();
+		return (await keptBy(signedIn, bot, what)).id;
+	}
+
+	async function fails(signedIn: Owner, bot: string, what: string, times: number) {
+		const { context, workspaceId, accountId } = signedIn;
+		const { id, failures = 0 } = await keptBy(signedIn, bot, what);
+		for (let count = failures + 1; count <= failures + times; count += 1) {
+			await failNextWorkersAiRequest({ status: 400, account: accountId });
+			const due = `${botPath(workspaceId, bot)}/__test/schedules/${id}/due`;
+			expect((await context.request.post(due, { data: {} })).status()).toBe(204);
+			await poll(async () => (await keptBy(signedIn, bot, what)).failures).toBe(count);
+		}
+	}
+
+	const change = ({ context, workspaceId }: Owner, bot: string, id: string, action: string) =>
+		context.request.post(`${botPath(workspaceId, bot)}/schedules/${id}/${action}`);
+
+	const act = (page: Page, name: string, what: string) =>
+		page.getByRole("button", { name: `${name} “${what}”`, exact: true });
+
+	it("reaches the Desk after an eviction, is no request, and leaves when settled elsewhere", async () => {
+		const signedIn = await setUpWithWriter();
+		const { context, workspaceId, writer } = signedIn;
+		const what = "Draft the update.";
+		const id = await schedule(signedIn, [writer, "Writer"], what);
+		const page = await home(signedIn);
+		await fails(signedIn, writer, what, 2);
+		const gate = await holdBot(context, workspaceId, writer, "tell-schedules");
+		await fails(signedIn, writer, what, 1);
+		await gate.reached();
+		expect(await deskRow(page).getAttribute("aria-label")).toBe("Desk, Nothing waiting");
+		await evictBot(context, workspaceId, writer);
+		const row = () => deskRow(page).getAttribute("aria-label");
+		await poll(row).toBe("Desk, 1 paused schedule");
+		expect(await page.getByTitle("Waiting for you").count()).toBe(0);
+
+		await openDesk(page);
+		await page.getByText("1 schedule paused itself after three failed runs.").waitFor();
+		const paused = entry(page, "Writer", what);
+		await paused.getByText("Three runs in a row failed").waitFor();
+		await paused.getByText("Every day at 9:00 AM, London time").waitFor();
+		await page.reload();
+		await poll(row).toBe("Desk, 1 paused schedule");
+		await openDesk(page);
+		await paused.waitFor();
+
+		expect((await change(signedIn, writer, id, "run")).status()).toBe(200);
+		await poll(async () => (await keptBy(signedIn, writer, what)).last?.outcome).toBeDefined();
+		await poll(row).toBe("Desk, 1 paused schedule");
+		expect((await change(signedIn, writer, id, "resume")).status()).toBe(200);
+		await poll(row).toBe("Desk, Nothing waiting");
+		await paused.waitFor({ state: "detached" });
+
+		await fails(signedIn, writer, what, 3);
+		await paused.waitFor();
+		expect((await deleteBot(context, workspaceId, writer)).status).toBe(200);
+		await poll(row).toBe("Desk, Nothing waiting");
+		await paused.waitFor({ state: "detached" });
+	}, 120_000);
+
+	it.each([
+		["a wide screen", {}],
+		["a phone", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
+	])(
+		"is edited, resumed and deleted by keyboard on %s",
+		async (_, browser) => {
+			const signedIn = await setUpWithWriter(browser);
+			const { writer } = signedIn;
+			const [draft, count] = ["Draft the update.", "Count the drafts."];
+			await schedule(signedIn, [writer, "Writer"], draft);
+			await schedule(signedIn, [writer, "Writer"], count);
+			await fails(signedIn, writer, draft, 3);
+			await fails(signedIn, writer, count, 3);
+			const page = await home(signedIn);
+			if ("isMobile" in browser) {
+				await page
+					.getByRole("button", {
+						name: "Toggle Sidebar · 2 paused schedules on the Desk",
+						exact: true,
+					})
+					.or(
+						page.getByRole("button", {
+							name: /^Toggle Sidebar · 2 paused schedules on the Desk · /,
+						}),
+					)
+					.click();
+			}
+			await openDesk(page);
+			const isFocused = (name: string, what: string) =>
+				act(page, name, what).evaluate((button) => button === document.activeElement);
+
+			await act(page, "Edit", draft).press("Enter");
+			const sheet = page.getByRole("dialog", { name: "Edit schedule" });
+			await sheet.getByText(/^Next run, once you resume it:/).waitFor();
+			const better = "Draft a shorter update.";
+			await sheet.getByLabel("What to do").fill(better);
+			await sheet.getByRole("button", { name: "Save changes" }).press("Enter");
+			await sheet.waitFor({ state: "detached" });
+			await entry(page, "Writer", better).waitFor();
+			await expect.poll(() => isFocused("Edit", better)).toBe(true);
+			expect(await keptBy(signedIn, writer, better)).toMatchObject({
+				asked: better,
+				paused: { by: "failures" },
+			});
+
+			await act(page, "Resume", better).press("Enter");
+			const resumed = entry(page, "Writer", better);
+			await resumed.getByText(/^Resumed\. The next run is .+, 9:00 AM\.$/).waitFor();
+			const cardFocused = (what: string) =>
+				entry(page, "Writer", what)
+					.getByRole("region", { name: "Paused schedule" })
+					.evaluate((card) => card === document.activeElement);
+			await expect.poll(() => cardFocused(better)).toBe(true);
+			expect(await keptBy(signedIn, writer, better)).not.toHaveProperty("paused");
+
+			await act(page, "Delete", count).press("Enter");
+			await page.getByRole("button", { name: "Delete schedule" }).press("Enter");
+			await entry(page, "Writer", count).getByText("Deleted", { exact: true }).waitFor();
+			await expect.poll(() => cardFocused(count)).toBe(true);
+			await page.getByText("Nothing is waiting for you.").waitFor();
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+				true,
+			);
+		},
+		120_000,
 	);
 });

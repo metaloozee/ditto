@@ -23,7 +23,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { useSidebar } from "#/components/ui/sidebar.tsx";
 import { WorkThreadCard } from "#/components/work-threads.tsx";
 import type { ShownActivity } from "#/lib/bot-activity.ts";
-import { capitalised, momentInWords, newestRuns } from "#/lib/schedule-words.ts";
+import { capitalised, isPastItsTime, momentInWords, newestRuns } from "#/lib/schedule-words.ts";
 
 import { botAt, DITTO, Home, RESEARCHER, sampleTabs, StateNav, useHome } from "./-sample.tsx";
 import {
@@ -313,7 +313,8 @@ function useSampleSchedules(
 		onSave: ({ id }, edit) =>
 			change(id, (was) => ({
 				...onceMore({ ...was, ...edit }),
-				...(was.paused && !(edit.when.kind === "once") && { next: null, paused: was.paused }),
+				...(edit.what !== was.what && { asked: edit.what }),
+				...(was.paused && !isPastItsTime(was, NOW) && { next: null, paused: was.paused }),
 			})),
 		onDelete: ({ id }) => {
 			setSchedules((was) => was.filter((each) => each.id !== id));
@@ -581,7 +582,8 @@ function DeskPreview({ hasRequests }: { hasRequests: boolean }) {
 					},
 				}}
 				desk={{
-					pending: requests.filter(({ answered }) => !answered).length,
+					pending: requests.filter(({ answered, kind }) => !answered && kind !== "schedule").length,
+					paused: settled ? 0 : 1,
 					open,
 					onOpen: () => setOpen(true),
 				}}

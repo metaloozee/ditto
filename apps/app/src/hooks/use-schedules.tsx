@@ -1,17 +1,19 @@
 import { useState } from "react";
 
-import type { ScheduleView } from "#/bot-rpc.ts";
+import type { ScheduleEdit, ScheduleView } from "#/bot-rpc.ts";
 import { type TeamSchedule, useScheduleDoors } from "#/components/schedules.tsx";
 import { useNow } from "#/hooks/use-now.ts";
 import { usePolling } from "#/hooks/use-polling.ts";
 import {
 	deleteSchedule,
+	editSchedule,
 	pauseSchedule,
 	readAllSchedules,
 	readSchedules,
 	resumeSchedule,
+	runSchedule,
 } from "#/lib/schedules-api.ts";
-import type { TeamSchedules } from "#/workspace-rpc.ts";
+import type { DeskSchedule, TeamSchedules } from "#/workspace-rpc.ts";
 
 const GOING_READ_MS = 5_000;
 const OPEN_BOT_READ_MS = 30_000;
@@ -26,30 +28,34 @@ function useLiveDoors<Shown extends ScheduleView>({
 	workspaceId,
 	enabled,
 	botOf,
+	onSent,
 	onSettled,
 	onRefused,
 }: {
 	workspaceId: string;
 	enabled: boolean;
 	botOf: (schedule: Shown) => string;
+	onSent?: (schedule: Shown) => void;
 	onSettled: (schedule: Shown, bot: string, settled: Settled) => void;
-	onRefused: () => void;
+	onRefused: (schedule: Shown) => void;
 }) {
 	const now = useNow(TICK_MS, enabled);
 	const [here] = useState(browserZone);
 	const settle =
-		(
+		<Given extends unknown[]>(
 			send: (
 				workspaceId: string,
 				bot: string,
 				id: string,
+				...given: Given
 			) => Promise<{ changed: ScheduleView } | "deleted" | { refused: string }>,
 		) =>
-		async (schedule: Shown) => {
+		async (schedule: Shown, ...given: Given) => {
 			const bot = botOf(schedule);
-			const answer = await send(workspaceId, bot, schedule.id);
+			onSent?.(schedule);
+			const answer = await send(workspaceId, bot, schedule.id, ...given);
 			if (answer !== "deleted" && "refused" in answer) {
-				onRefused();
+				onRefused(schedule);
 				return answer.refused;
 			}
 			onSettled(schedule, bot, answer === "deleted" ? answer : answer.changed);
@@ -58,7 +64,12 @@ function useLiveDoors<Shown extends ScheduleView>({
 	const { doors, sheets } = useScheduleDoors<Shown>({
 		here,
 		now,
-		changes: { pause: settle(pauseSchedule), resume: settle(resumeSchedule) },
+		changes: {
+			pause: settle(pauseSchedule),
+			resume: settle(resumeSchedule),
+			run: settle(runSchedule),
+		},
+		onSave: settle<[ScheduleEdit]>(editSchedule),
 		onDelete: settle(deleteSchedule),
 	});
 	return { here, now, doors, sheets };
@@ -75,6 +86,7 @@ const settledIn = <Shown extends ScheduleView>(
 
 const withoutEnded = (changed: ScheduleView) => ({
 	...changed,
+	rule: changed.rule,
 	last: changed.last,
 	paused: changed.paused,
 });
@@ -152,5 +164,65 @@ export function useTeamSchedules(workspaceId: string, enabled: boolean) {
 			void readNow();
 		},
 		...live,
+	};
+}
+
+interface SettledOnDesk {
+	schedule: TeamSchedule;
+	settled: Settled;
+	at: string;
+}
+
+const pauseOf = ({ id, paused }: ScheduleView) => `${id} ${paused?.at}`;
+
+export function useDeskSchedules({
+	workspaceId,
+	open,
+	paused,
+	nameOf,
+}: {
+	workspaceId: string;
+	open: boolean;
+	paused: readonly DeskSchedule[];
+	nameOf: (bot: string) => string;
+}) {
+	const [settledHere, setSettledHere] = useState<readonly SettledOnDesk[]>([]);
+	const [awaitingAnswer, setAwaitingAnswer] = useState<readonly TeamSchedule[]>([]);
+	const answered = ({ id }: TeamSchedule) =>
+		setAwaitingAnswer((was) => was.filter((each) => each.id !== id));
+	const live = useLiveDoors<TeamSchedule>({
+		workspaceId,
+		enabled: open,
+		botOf: ({ bot }) => bot.id,
+		onSent: (schedule) => setAwaitingAnswer((was) => [...was, schedule]),
+		onSettled: (schedule, _, settled) => {
+			answered(schedule);
+			if (settled !== "deleted" && settled.paused) return;
+			const at = new Date().toISOString();
+			setSettledHere((was) => [
+				...was.filter((each) => each.schedule.id !== schedule.id),
+				{ schedule, settled, at },
+			]);
+		},
+		onRefused: answered,
+	});
+	const settledPauses = settledHere.map(({ schedule }) => pauseOf(schedule));
+	const onFeed = paused
+		.filter(({ schedule }) => !settledPauses.includes(pauseOf(schedule)))
+		.map(({ schedule, bot }): TeamSchedule => ({
+			...schedule,
+			bot: { id: bot, name: nameOf(bot) },
+		}));
+	const leftBeforeTheAnswer = awaitingAnswer.filter(
+		({ id }) => !onFeed.some((each) => each.id === id),
+	);
+	const waiting = [...onFeed, ...leftBeforeTheAnswer];
+	return {
+		...live,
+		waiting,
+		settledHere: settledHere.filter(
+			({ schedule }) => !waiting.some(({ id }) => id === schedule.id),
+		),
+		forgetSettled: () => setSettledHere([]),
 	};
 }

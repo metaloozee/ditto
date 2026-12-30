@@ -32,7 +32,13 @@ import {
 	WORKWEEK,
 } from "#/lib/schedule-draft.ts";
 import { clockInWords, LAST_DAY, ordinal } from "#/lib/schedule-rules.ts";
-import { capitalised, hereInWords, momentInWords, zoneInWords } from "#/lib/schedule-words.ts";
+import {
+	capitalised,
+	hereInWords,
+	isPastItsTime,
+	momentInWords,
+	zoneInWords,
+} from "#/lib/schedule-words.ts";
 
 const TALL = "max-md:h-11!";
 const NATIVE = "w-auto focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/50";
@@ -324,7 +330,8 @@ export function ScheduleForm({
 	const [attempted, setAttempted] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [refusal, setRefusal] = useState<string>();
-	const last = schedule.last && Date.parse(schedule.last.due);
+	const last = schedule.lastPlanned === undefined ? undefined : Date.parse(schedule.lastPlanned);
+	const staysPaused = schedule.paused && !isPastItsTime(schedule, now);
 	const read = readDraft(draft, { now, last });
 	const isEmpty = attempted && !what.trim();
 	const place = { zone: draft.zone, here, now };
@@ -388,7 +395,11 @@ export function ScheduleForm({
 				) : (
 					<>
 						<p className="text-ink/70">
-							{read.when.kind === "once" ? "Runs" : "Next run:"}{" "}
+							{staysPaused
+								? "Next run, once you resume it:"
+								: read.when.kind === "once"
+									? "Runs"
+									: "Next run:"}{" "}
 							{momentInWords(read.next.getTime(), draft.zone, now)}
 						</p>
 						{hereTime && (
@@ -400,9 +411,7 @@ export function ScheduleForm({
 				)}
 			</div>
 			{schedule.going && (
-				<p className="text-pretty text-ink/70">
-					It’s running now. Your changes start with the next run.
-				</p>
+				<p className="text-pretty text-ink/70">A run that has started isn’t changed.</p>
 			)}
 			{refusal && (
 				<div role="alert">

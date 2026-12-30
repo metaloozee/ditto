@@ -1250,9 +1250,7 @@ describe("Run now", () => {
 		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
 		await evicted(signedIn);
 		expect(await onlySchedule(signedIn)).toMatchObject({ next, alarm: Date.parse(next ?? "") });
-		expect(await lastAsked(signedIn)).toContain(
-			"The owner started this run themselves with Run now",
-		);
+		expect(await lastAsked(signedIn)).toContain("owner started this run themselves with Run now");
 	}, 60_000);
 
 	it("gives one run when pressed as the alarm fires", async () => {
@@ -1338,7 +1336,8 @@ describe("schedules on the page", () => {
 		expect(await sent.allInnerTexts()).toEqual([ASKED_TO_REPEAT]);
 		await act(card, "Pause").waitFor();
 		await act(card, "Delete").waitFor();
-		expect(await card.getByRole("button").count()).toBe(2);
+		await act(card, "Edit").waitFor();
+		expect(await card.getByRole("button").count()).toBe(3);
 
 		const settings = await context.newPage();
 		await open(settings, "/settings");
@@ -1389,11 +1388,46 @@ describe("schedules on the page", () => {
 		await notice.getByText(/last 3 runs in a row failed/).waitFor();
 		await page.getByRole("tab", { name: "Schedules" }).click();
 		await page.getByText(/^Paused after three failed runs in a row\./).waitFor();
-		await expect.poll(() => runCards(page).getByRole("button").count()).toBe(2);
+		await expect.poll(() => runCards(page).getByRole("button").count()).toBe(3);
 		await act(notice, "Resume").click();
 		await act(notice, "Pause").waitFor();
 		await page.reload();
 		await act(notice, "Pause").waitFor();
+	}, 90_000);
+
+	it("edits one in the panel and runs it now, and keeps older cards as they were", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { id } = await repeated(signedIn);
+		await says(signedIn, "The old build is gone.");
+		await makeDue(signedIn, id);
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		const page = await signedIn.context.newPage();
+		await open(page, "/?panel=computer");
+		await page.getByRole("tab", { name: "Schedules" }).click();
+		const panel = page.getByRole("tabpanel", { name: "Schedules" });
+		await panel.getByRole("button", { name: WHAT, expanded: false }).click();
+		await act(panel, "Edit").click();
+		const sheet = page.getByRole("dialog", { name: "Edit schedule" });
+		await sheet.getByLabel("What to do").fill(NEW_WORK);
+		await sheet.getByLabel("Time", { exact: true }).fill("08:00");
+		await sheet.getByRole("button", { name: "Save changes" }).click();
+		await sheet.waitFor({ state: "detached" });
+		const ofNew = (name: string) =>
+			panel.getByRole("button", { name: `${name} “${NEW_WORK}”`, exact: true });
+		await panel
+			.getByText(/^Every weekday \(Monday to Friday\) at 8:00 AM, New York time$/)
+			.waitFor();
+		expect(await panel.getByText("You asked").count()).toBe(0);
+
+		const finish = await holdTurn(signedIn, () => ofNew("Run now").click());
+		await panel.getByText(/^Today, .* still going$/).waitFor();
+		await expect.poll(() => ofNew("Run now").getAttribute("aria-disabled")).toBe("true");
+		await finish();
+		const newCard = page.getByRole("group", { name: `Scheduled: ${NEW_WORK}`, exact: true });
+		await newCard.getByText("Working.").waitFor();
+		expect(await runCards(page).count()).toBe(1);
+		await page.reload();
+		await newCard.getByRole("button", { name: `Edit “${NEW_WORK}”`, exact: true }).waitFor();
 	}, 90_000);
 
 	it("shows a skipped run, then the result its work thread reports, as the schedule's", async () => {

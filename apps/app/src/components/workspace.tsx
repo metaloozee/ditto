@@ -819,11 +819,20 @@ export function ConversationPane({
 
 export interface DeskLink {
 	pending: number;
+	paused?: number;
 	open: boolean;
 	onOpen: () => void;
 }
 
-const requests = (count: number) => (count === 1 ? "1 request" : `${count} requests`);
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+function onDesk({ pending, paused = 0 }: Pick<DeskLink, "pending" | "paused">) {
+	const words = [
+		...(pending > 0 ? [`${counted(pending, "request")} waiting`] : []),
+		...(paused > 0 ? [counted(paused, "paused schedule")] : []),
+	];
+	return { count: pending + paused, words: words.join(" and ") };
+}
 
 function PendingCount({ count, className }: { count: number; className?: string }) {
 	return (
@@ -935,18 +944,18 @@ function Places({
 	apps?: AppsLink;
 }) {
 	if (!desk && !timeline && !apps) return null;
-	const pending = desk?.pending ?? 0;
+	const { count, words } = onDesk(desk ?? { pending: 0 });
 	return (
 		<SidebarMenu className="sticky top-0 z-10 shrink-0 bg-ground px-1 pt-1 [@media(max-height:36rem)]:static">
 			{desk && (
 				<Place
 					name="Desk"
-					status={pending > 0 ? `${requests(pending)} waiting` : "Nothing waiting"}
+					status={words || "Nothing waiting"}
 					icon={InboxIcon}
 					open={desk.open}
 					onOpen={desk.onOpen}
 				>
-					{pending > 0 && <PendingCount count={pending} className={ON_ITS_CORNER} />}
+					{count > 0 && <PendingCount count={count} className={ON_ITS_CORNER} />}
 				</Place>
 			)}
 			{timeline && <Place name="Team timeline" icon={WorkHistoryIcon} {...timeline} />}
@@ -1279,24 +1288,21 @@ function PanelTrigger({
 }
 
 function PhoneTrigger({ desk, hasUnread }: { desk?: DeskLink; hasUnread: boolean }) {
-	const pending = desk?.pending ?? 0;
-	const news = [
-		pending > 0 && `${requests(pending)} waiting on the Desk`,
-		hasUnread && NEW_MESSAGES,
-	].filter(Boolean);
+	const { count, words } = onDesk(desk ?? { pending: 0 });
+	const news = [words && `${words} on the Desk`, hasUnread && NEW_MESSAGES].filter(Boolean);
 	return (
 		<div className="absolute start-2 top-4 z-10 md:hidden">
 			<SidebarTrigger
 				aria-label={news.length > 0 ? `Toggle Sidebar · ${news.join(" · ")}` : undefined}
 			/>
-			{pending > 0 && (
-				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-ground" />
+			{count > 0 && (
+				<PendingCount count={count} className="absolute -end-1 -top-1 ring-2 ring-ground" />
 			)}
 			{hasUnread && (
 				<UnreadDot
 					className={cn(
 						"pointer-events-none absolute ring-2 ring-ground",
-						pending > 0 ? "-end-1 -bottom-2" : "end-0 bottom-0",
+						count > 0 ? "-end-1 -bottom-2" : "end-0 bottom-0",
 					)}
 				/>
 			)}

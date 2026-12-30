@@ -7,7 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Ring } from "loading-dev";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
 import type { ScheduleEdit, ScheduleView } from "#/bot-rpc.ts";
 import { DittoMark } from "#/components/ditto-mark.tsx";
@@ -70,18 +70,20 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	startsWith?: { sheet: "edit" | "delete"; schedule: Shown };
 }): { doors: ScheduleDoors<Shown>; sheets: ReactNode } {
 	const [busy, setBusy] = useState<ScheduleDoors["busy"]>();
-	const [asked, setAsked] = useState<{ schedule: Shown; from: Element | null } | undefined>(
-		startsWith && { schedule: startsWith.schedule, from: null },
-	);
+	const [asked, setAsked] = useState<
+		{ schedule: Shown; from: Element | null; within?: HTMLElement | null } | undefined
+	>(startsWith && { schedule: startsWith.schedule, from: null });
 	const [open, setOpen] = useState(startsWith?.sheet);
 	const [deleting, setDeleting] = useState(false);
 	const ask = (about: "edit" | "delete") => (schedule: Shown) => {
-		setAsked({ schedule, from: document.activeElement });
+		const from = document.activeElement;
+		setAsked({ schedule, from, within: from?.closest<HTMLElement>("[data-schedules]") });
 		setOpen(about);
 	};
 	const close = () => setOpen(undefined);
 	const backTo = () => {
 		if (asked?.from instanceof HTMLElement && asked.from.isConnected) return asked.from;
+		if (asked?.within?.isConnected) return asked.within;
 		return document.querySelector<HTMLElement>("[data-schedules]") ?? true;
 	};
 	const tellRefused = (description: string) =>
@@ -273,7 +275,7 @@ function ScheduleRow<Shown extends ScheduleView>({
 	const when = `${whenInWords(schedule, now)}, ${zoneInWords(zone)}${onceHere ? ` (${onceHere})` : ""}`;
 	const next = once ? undefined : nextInWords(schedule, clock);
 	const facts = [
-		["You asked", `“${asked}”`],
+		["You asked", asked !== what && `“${asked}”`],
 		["When", when],
 		["Next run", next],
 		["Last run", lastRunInWords(schedule, now)],
@@ -481,20 +483,34 @@ export function AllSchedules({
 	);
 }
 
-export function PausedScheduleCard({
+export function PausedScheduleCard<Shown extends ScheduleView>({
 	schedule,
 	settled,
 	now,
 	doors,
 }: {
-	schedule: ScheduleView;
+	schedule: Shown;
 	settled?: string;
 	now: number;
-	doors: ScheduleDoors;
+	doors: ScheduleDoors<Shown>;
 }) {
 	const { paused, zone } = schedule;
+	const card = useRef<HTMLDivElement>(null);
+	const takesFocusOfItsButtons = useCallback(
+		(buttons: HTMLDivElement | null) => () => {
+			if (buttons?.contains(document.activeElement)) card.current?.focus();
+		},
+		[],
+	);
 	return (
-		<Card role="region" aria-label="Paused schedule" className="gap-4 p-4">
+		<Card
+			ref={card}
+			data-schedules
+			tabIndex={-1}
+			role="region"
+			aria-label="Paused schedule"
+			className="gap-4 p-4 outline-none focus-visible:ring-3 focus-visible:ring-accent/50"
+		>
 			<div role={settled ? "status" : undefined} className="flex items-start gap-3">
 				{settled && (
 					<HugeiconsIcon
@@ -513,7 +529,11 @@ export function PausedScheduleCard({
 					</p>
 				</div>
 			</div>
-			{!settled && <ScheduleButtons schedule={schedule} doors={doors} now={now} />}
+			{!settled && (
+				<div ref={takesFocusOfItsButtons}>
+					<ScheduleButtons schedule={schedule} doors={doors} now={now} />
+				</div>
+			)}
 		</Card>
 	);
 }
