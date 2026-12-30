@@ -287,6 +287,8 @@ const botOrderSchema = z.object({
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
 const DELETE_BOT = /^\/bots\/([a-z0-9-]+)(\/deletion)?$/;
 const SEEN_TURN = /^\/bots\/([a-z0-9-]+)\/turns\/([a-z0-9-]+)\/seen$/;
+const READ_CONVERSATION = /^\/bots\/([a-z0-9-]+)\/read$/;
+const readSchema = z.object({ position: z.int().check(z.positive()) });
 const shownSchema = z.object({ shown: z.array(z.templateLiteral(["task-", z.uuid()])) });
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
@@ -382,6 +384,13 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return isSeen
 			? new Response(null, { status: 204 })
 			: Response.json({ error: "That turn isn’t the bot’s latest" }, { status: 409 });
+	}
+	const read = READ_CONVERSATION.exec(rest);
+	if (read && method === "POST") {
+		const sent = readSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const isMember = await admitted.workspace.conversationRead(read[1] ?? "", sent.data.position);
+		return isMember ? new Response(null, { status: 204 }) : noSuchBot();
 	}
 	if (rest === "/reconcile" && method === "POST") {
 		await admitted.workspace.reconcileBotList();

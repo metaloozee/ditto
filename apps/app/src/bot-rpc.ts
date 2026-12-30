@@ -259,6 +259,7 @@ export interface Pending {
 export interface History {
 	turns: Turn[];
 	earlier: number | null;
+	botWroteAt?: number;
 }
 
 export interface LoggedMessage {
@@ -378,8 +379,9 @@ export type ConversationEvent =
 			tasks?: TaskView[];
 			workThreads?: WorkThreadView[];
 			unsent?: Queued[];
+			botWroteAt?: number;
 	  } & Pending)
-	| { type: "turn"; turn: Turn; key?: string }
+	| { type: "turn"; turn: Turn; key?: string; botWroteAt?: number }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
 	| { type: "unsent"; unsent: Queued[] }

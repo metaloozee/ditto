@@ -42,7 +42,7 @@ const scheduleDueSchema = z.object({
 	at: z.optional(z.string()),
 	alarmOnly: z.optional(z.boolean()),
 });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish|tell-wrote)$/;
 const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
 const ZONE_LIMIT = 64;

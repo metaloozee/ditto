@@ -890,6 +890,11 @@ export interface BotActivity {
 	seen?: true;
 }
 
+export interface ReadPosition {
+	wrote: number;
+	read: number;
+}
+
 export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 
 export const MAX_TASK_DEPTH = 2;
@@ -1025,6 +1030,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	handedOnIn(bot: string, turn: string): HandedOn;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
+	botWrote(bot: string, position: number): void;
+	conversationRead(bot: string, position: number): boolean;
 	timeline(knownRevision?: string): Promise<TimelineRead>;
 	threads(): Promise<GroupThreadRecord[]>;
 	thread(id: string, after?: number): Promise<ThreadRead | null>;

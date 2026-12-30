@@ -53,7 +53,13 @@ export interface BotFaults {
 	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit" | "finish";
+export type HoldPoint =
+	| "thread-start"
+	| "carry-on"
+	| "grant"
+	| "at-limit"
+	| "finish"
+	| "tell-wrote";
 
 export type ScheduleDue = { at?: string; alarmOnly?: boolean };
 

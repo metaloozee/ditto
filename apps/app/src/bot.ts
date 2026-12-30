@@ -252,6 +252,8 @@ const SCHEDULES_SETTLED = "schedules-settled";
 
 const SAID = "said";
 
+const WROTE = "wrote";
+
 const THREAD_REPLY = "thread-reply";
 
 const APP_TURN_OVER = "app-turn-over";
@@ -948,6 +950,8 @@ function aboutTask(turn: Turn, host: string): string {
 	return `The owner answered your request to reach ${host} in ${taskOf(turn)}\nCarry on with that task only.`;
 }
 
+const pauseNoticeOf = (run: string) => `${run}-paused`;
+
 const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 	id: from ? `${turn.id}:reply:${from}` : `${turn.id}:reply`,
 	turnId: turn.id,
@@ -1386,6 +1390,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const said = saidToBotSchema.safeParse(payload);
 			return said.success ? this.#tellSaid(said.data) : undefined;
 		}
+		if (job.fn === WROTE) return this.#tellWrote(job.id.slice(WROTE.length + 1));
 		if (job.fn === THREAD_REPLY) {
 			const reply = threadReplySchema.safeParse(payload);
 			return reply.success ? this.#tellThread(reply.data) : undefined;
@@ -1603,6 +1608,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #historyPage(before: number | null, reach?: number): Promise<History> {
+		const botWroteAt = this.#log.lastBotPosition();
 		const { turnIds: logged, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
 		const turnIds = [...new Set(logged)];
 		const turns: Turn[] = [];
@@ -1611,7 +1617,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const stored = await this.ctx.storage.get<Turn>(ids.map((id) => `turn:${id}`));
 			turns.push(...ids.flatMap((id) => stored.get(`turn:${id}`) ?? []));
 		}
-		return { turns: turns.map((turn) => this.#asItWorks(turn)), earlier };
+		return { turns: turns.map((turn) => this.#asItWorks(turn)), earlier, botWroteAt };
 	}
 
 	#asItWorks(stored: Turn): Turn {
@@ -2288,7 +2294,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			endedAt: new Date().toISOString(),
 			logged: reply.length,
 		};
-		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		const wrote = reply.length > logged;
+		if (wrote) {
+			await this.#tellWroteLater(stopped);
+			this.#log.append(botReply(stopped, logged));
+		}
 		if (waiting.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(turn.id));
 		if (askedOwnerForApps(stopped)) await this.#upkeep(this.#tellTurnOverLater(turn.id));
 		if (turn.joined) await this.#upkeep(this.#tellEnd(turn.id, Date.now() + CARRY_ON_BUSY_MS));
@@ -2297,6 +2307,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.ctx.storage.delete("unfinished");
 		}
 		this.#broadcast({ type: "turn", turn: stopped });
+		if (wrote) await this.#tellWroteNow(stopped);
 	}
 
 	async lookAfter(
@@ -2622,6 +2633,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!run) return undefined;
 		const standing = await this.#standingOfRun(run);
 		if ("going" in standing) return standing.going;
+		const notice = { id: pauseNoticeOf(run) };
+		const mayPause = standing.outcome === "failed";
+		if (mayPause) await this.#tellWroteLater(notice);
 		let told: Turn | undefined;
 		this.#schedules.settle(id, run, standing, new Date().toISOString(), (paused) => {
 			told = this.#pauseNotice(paused, run);
@@ -2633,6 +2647,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
 		}
 		if (told) this.#broadcast({ type: "turn", turn: told });
+		if (mayPause) await this.#tellWroteNow(notice);
 		return undefined;
 	}
 
@@ -2644,7 +2659,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const at = new Date().toISOString();
 		const rule = when.kind === "repeats" ? ruleInWords(when.rule) : timeIn(zone, when.at);
 		return {
-			id: `${run}-paused`,
+			id: pauseNoticeOf(run),
 			pair: failed.pair,
 			message: what,
 			schedule: { ...failed.schedule, saysItPaused: true },
@@ -2919,6 +2934,44 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return undefined;
 		} catch (error) {
 			console.error("The team timeline didn't record a message:", error);
+			return again;
+		}
+	}
+
+	#showsItsWordsHere(turn: Pick<Turn, "thread">): boolean {
+		return !turn.thread && !this.#workThread();
+	}
+
+	async #tellWroteLater(turn: Pick<Turn, "id" | "thread">): Promise<void> {
+		if (!this.#showsItsWordsHere(turn)) return;
+		await this.#upkeep(
+			this.#lifecycle.jobs.push({
+				id: `${WROTE}:${turn.id}`,
+				fn: WROTE,
+				time: Date.now() + CARRY_ON_BUSY_MS,
+			}),
+		);
+	}
+
+	async #tellWroteNow(turn: Pick<Turn, "id" | "thread">): Promise<void> {
+		if (!this.#showsItsWordsHere(turn)) return;
+		await this.#passHold("tell-wrote");
+		if ((await this.#tellWrote(turn.id)) === undefined) {
+			await this.#upkeep(this.#lifecycle.jobs.cancel(`${WROTE}:${turn.id}`));
+		}
+	}
+
+	async #tellWrote(turnId: string): Promise<LifecycleJobOutcome> {
+		const position = this.#log.lastBotPosition(turnId);
+		if (position === undefined) return undefined;
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return again;
+			await workspace.botWrote(this.#botId, position);
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told that a bot wrote:", error);
 			return again;
 		}
 	}
@@ -3412,6 +3465,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				type: "sync",
 				...pending,
 				turns,
+				botWroteAt: page.botWroteAt,
 				...roster,
 				siteRequests,
 				approvals,
@@ -3476,7 +3530,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#broadcast(event: ConversationEvent): void {
 		if (event.type === "turn") this.#tellActivity(event.turn);
 		this.#changes += 1;
-		const frame = JSON.stringify(event);
+		const frame = JSON.stringify(
+			event.type === "turn"
+				? { ...event, botWroteAt: this.#log.lastBotPosition(event.turn.id) }
+				: event,
+		);
 		for (const socket of this.ctx.getWebSockets(SOCKET)) {
 			try {
 				socket.send(frame);
@@ -4314,17 +4372,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const { interruption: _, ...turn } = waiting;
 		const ended: Turn = { ...turn, status: "failed", problem: NO_MODEL[gone], endedAt };
 		const { kv } = this.ctx.storage;
+		const { logged = 0 } = turn;
+		const wrote = ended.reply.length > logged;
 		await this.#ending(ended, async () => {
+			if (wrote) await this.#tellWroteLater(ended);
 			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
-			const { logged = 0 } = turn;
 			ended.logged = ended.reply.length;
 			this.ctx.storage.transactionSync(() => {
-				if (ended.reply.length > logged) this.#log.append(botReply(ended, logged));
+				if (wrote) this.#log.append(botReply(ended, logged));
 				kv.put(`turn:${turn.id}`, ended);
 				if (kv.get("unfinished") === turn.id) kv.delete("unfinished");
 			});
 		});
 		this.#broadcast({ type: "turn", turn: ended });
+		if (wrote) await this.#tellWroteNow(ended);
 	}
 
 	#waitForAnotherModel(unfinished: Turn): void {
@@ -4424,10 +4485,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				await this.ctx.storage.put(`turn:${id}`, waiting);
 				this.#broadcast({ type: "turn", turn: waiting });
 			} else if (turn?.status === "running") {
-				const ended = await this.#fail(turn);
-				if (ended.reply.length > (ended.logged ?? 0)) {
-					this.#log.append(botReply(ended, ended.logged ?? 0));
+				const { logged = 0 } = turn;
+				const wrote = turn.reply.length > logged;
+				if (wrote) {
+					await this.#tellWroteLater(turn);
+					const endedAt = new Date().toISOString();
+					this.#log.append(botReply({ ...turn, endedAt }, logged));
 				}
+				const ended = await this.#fail(turn);
+				if (wrote) await this.#tellWroteNow(ended);
 				await this.#conversation.keepCutOff(id, ended.reply).catch((error: unknown) => {
 					console.error("A cut-off reply wasn't kept for the model:", error);
 				});
@@ -4439,13 +4505,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #pauseCutOff(turn: Turn, unfinished: string | undefined): Promise<void> {
 		const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
-		if (paused.reply.length > (paused.logged ?? 0)) {
+		const wrote = paused.reply.length > (paused.logged ?? 0);
+		if (wrote) {
+			await this.#tellWroteLater(paused);
 			this.#log.append(botReply(paused, paused.logged ?? 0));
 			paused.logged = paused.reply.length;
 		}
 		await this.ctx.storage.put(`turn:${turn.id}`, paused);
 		if (turn.id === unfinished) await this.ctx.storage.delete("unfinished");
 		this.#broadcast({ type: "turn", turn: paused });
+		if (wrote) await this.#tellWroteNow(paused);
 	}
 
 	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
@@ -4995,9 +5064,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			turn.repeatsRecalled = true;
 			await this.#quoted(repeated);
 		}
+		const wrote = status !== "interrupted" && turn.reply.length > from;
+		if (wrote) await this.#tellWroteLater(turn);
 		Object.assign(turn, { status, endedAt });
 		if (this.#turn === turn) this.#turn = null;
-		if (status !== "interrupted" && turn.reply.length > from) {
+		if (wrote) {
 			this.#log.append(botReply(turn, from));
 			turn.logged = turn.reply.length;
 		}
@@ -5020,6 +5091,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#giveBackScreen(turn.id);
 		emit({ type: "end", status });
 		this.#broadcast({ type: "turn", turn });
+		if (wrote) await this.#tellWroteNow(turn);
 		await this.#idleFromNow(accountId);
 		return status;
 	}
