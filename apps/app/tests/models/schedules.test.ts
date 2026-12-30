@@ -1221,6 +1221,40 @@ describe("the lists of schedules", () => {
 		await poll(() => listOf(signedIn)).toEqual([]);
 	}, 90_000);
 
+	it("keep a one-time run's place among the 20 until the run is over", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const writerAsks = async () => {
+			await replyToNextTurnOf("Writer", { calls: [toSchedule()] }, accountId);
+			await replyToNextTurnOf("Writer", { deltas: ["Done."] }, accountId);
+			await write(signedIn, ASKED, { bot: writer });
+			return (await listOf(signedIn, writer)).length;
+		};
+		await calls(signedIn, ...Array.from({ length: 20 }, () => toSchedule()));
+		await says(signedIn, "All set.");
+		await write(signedIn, ASKED);
+		const [first, second] = await listOf(signedIn);
+		if (!first || !second) throw new Error("Nothing was scheduled");
+		const finish = await holdTurn(signedIn, () => write(signedIn, "Draft the post."));
+		const waits = ({ id }: ScheduleView) =>
+			poll(async () => (await listOf(signedIn)).find((each) => each.id === id)?.waits).toBe(true);
+
+		await makeDue(signedIn, first.id);
+		await waits(first);
+		expect(await writerAsks()).toBe(0);
+		await changed(signedIn, first.id, "pause");
+		expect(await writerAsks()).toBe(0);
+		expect(await listOf(signedIn)).toHaveLength(20);
+
+		await makeDue(signedIn, second.id);
+		await waits(second);
+		await says(signedIn, "Call Ana.");
+		await finish();
+		await poll(async () => (await listOf(signedIn)).length).toBe(19);
+		await poll(writerAsks).toBe(1);
+	}, 90_000);
+
 	it("resume a one-time schedule at its own time, unless that has passed", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;

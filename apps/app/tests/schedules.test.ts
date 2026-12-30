@@ -113,10 +113,10 @@ const kept = (id: string, next: string): Schedule => ({
 	createdAt: "2027-01-01T00:00:00.000Z",
 });
 
-it("gives one run for each schedule, whatever order alarms, repeats and cancellations come in", () => {
+it("gives one run for each schedule, which keeps its place until that is over, in any order of events", () => {
 	const ids = ["a", "b", "c"];
 	const step = fc.record({
-		does: fc.constantFrom("alarm" as const, "cancel" as const, "wait" as const),
+		does: fc.constantFrom("alarm" as const, "cancel" as const, "finish" as const, "wait" as const),
 		id: fc.constantFrom(...ids),
 	});
 	void fc.assert(
@@ -127,22 +127,27 @@ it("gives one run for each schedule, whatever order alarms, repeats and cancella
 			const due = new Map(ids.map((id, at) => [id, now + (at + 1) * 60_000]));
 			for (const [id, time] of due) schedules.keep(kept(id, new Date(time).toISOString()));
 			const ran: string[] = [];
+			const left = new Set(ids);
 			const cancelled = new Set<string>();
 			for (const { does, id } of steps) {
 				if (does === "wait") now += 60_000;
 				if (does === "cancel") {
 					schedules.forget(id);
 					cancelled.add(id);
+					left.delete(id);
+				}
+				const run = schedules.get(id)?.last?.turn;
+				if (does === "finish" && run) {
+					schedules.settle(id, run, { outcome: "completed" }, "now", () => {});
+					left.delete(id);
 				}
 				if (does !== "alarm") continue;
 				const mayRun = !cancelled.has(id) && !ran.includes(id) && now >= (due.get(id) ?? 0);
-				const run = schedules.takeDueRun(id, now, ({ schedule }) => ran.push(schedule));
-				expect(run !== undefined).toBe(mayRun);
+				const taken = schedules.takeDueRun(id, now, ({ schedule }) => ran.push(schedule));
+				expect(taken !== undefined).toBe(mayRun);
 			}
 			expect(new Set(ran).size).toBe(ran.length);
-			expect(schedules.holding()).toEqual(
-				ids.filter((id) => !ran.includes(id) && !cancelled.has(id)),
-			);
+			expect(schedules.holding()).toEqual([...left]);
 		}),
 	);
 });

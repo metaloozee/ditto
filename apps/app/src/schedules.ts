@@ -167,7 +167,7 @@ export class Schedules {
 	}
 
 	holding(): string[] {
-		return this.all().flatMap(({ id, next, paused }) => (next !== null || paused ? [id] : []));
+		return this.listed().map(({ id }) => id);
 	}
 
 	unsettled(): Schedule[] {

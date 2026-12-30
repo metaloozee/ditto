@@ -2518,7 +2518,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return {
 					refused:
 						held === "full"
-							? `Nothing was scheduled: the owner's bots already have ${MAX_SCHEDULES} schedules together, the most there can be, paused ones included. Tell them to cancel one first.`
+							? `Nothing was scheduled: the owner's bots already have ${MAX_SCHEDULES} schedules together, the most there can be, paused ones and unfinished runs included. Tell them to cancel one first.`
 							: NOT_ORDERED,
 				};
 			}
@@ -2842,8 +2842,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!before || before.last?.outcome) return undefined;
 		const mayPause = standing.outcome === "failed";
 		const mayChangeDesk = mayPause || pausedItself(before);
+		const freesPlace = before.next === null && !before.paused;
+		const mayChangeHeld = mayChangeDesk || freesPlace;
 		if (mayPause) await this.#tellWroteLater(notice);
-		if (mayChangeDesk) await this.#tellSchedulesHeldLater();
+		if (mayChangeHeld) await this.#tellSchedulesHeldLater();
 		let told: Turn | undefined;
 		this.#schedules.settle(id, run, standing, new Date().toISOString(), (paused) => {
 			told = this.#pauseNotice(paused, run);
@@ -2856,7 +2858,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (told) this.#broadcast({ type: "turn", turn: told });
 		if (mayPause) await this.#tellWroteNow(notice);
-		if (mayChangeDesk) {
+		if (mayChangeHeld) {
 			await this.#passHold("tell-schedules");
 			await this.#tellSchedulesHeldNow();
 		}
