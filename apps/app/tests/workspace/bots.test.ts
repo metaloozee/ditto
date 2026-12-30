@@ -1,4 +1,4 @@
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import {
@@ -326,6 +326,8 @@ describe("the owner creating a bot", () => {
 
 describe("which bots wrote while the owner was away (#215)", () => {
 	const poll = <T>(read: () => T | Promise<T>) => expect.poll(read, { timeout: 15_000 });
+	const marked = (page: Page) => page.getByRole("button", { name: /^Writer New messages/ });
+	const isGone = { state: "detached" } as const;
 
 	async function setUp() {
 		const account = await owner();
@@ -376,16 +378,90 @@ describe("which bots wrote while the owner was away (#215)", () => {
 		await answers("Writer", "The draft is ready.");
 		await poll(here.unread).toEqual([writer]);
 		await poll(there.unread).toEqual([writer]);
+		await marked(there.page).waitFor();
 		await here.reload();
 		expect(here.unread()).toEqual([writer]);
+		await marked(here.page).waitFor();
 
 		await there.openWriter();
 		await messages(there.page).getByText("The draft is ready.").waitFor();
 		await poll(there.unread).toEqual([]);
 		await poll(here.unread).toEqual([]);
+		for (const { page } of [here, there]) await marked(page).waitFor(isGone);
 		await here.reload();
 		expect(here.unread()).toEqual([]);
+		expect(await marked(here.page).count()).toBe(0);
 		expect((await computerStatus(context, workspaceId)).computer).toBe("stopped");
+	}, 60_000);
+
+	it("shows the mark on the rail, on a closed Bots section and on the phone's button, also after a reload", async () => {
+		const { context, answers, device } = await setUp();
+		const { page, reload } = await device();
+		const phone = await device(
+			await newVisitorContext({
+				storageState: await context.storageState(),
+				viewport: { width: 390, height: 844 },
+				hasTouch: true,
+				isMobile: true,
+			}),
+		);
+		const trigger = (name: string) =>
+			phone.page.getByRole("button", { name, exact: true }).filter({ visible: true });
+		await trigger("Toggle Sidebar").waitFor();
+
+		await answers("Writer", "The draft is ready.");
+		await trigger("Toggle Sidebar · New messages").click();
+		await marked(phone.page).waitFor();
+
+		await page.getByRole("button", { name: "Collapse sidebar" }).click();
+		await page.mouse.move(900, 400);
+		const shown = page.getByTitle("New messages").filter({ visible: true });
+		await marked(page).waitFor();
+		await poll(() => shown.count()).toBe(1);
+		await reload();
+		await marked(page).waitFor();
+		await poll(() => shown.count()).toBe(1);
+
+		await marked(page).hover();
+		await page.getByRole("button", { name: /^Bots/ }).click();
+		await page.mouse.move(900, 400);
+		await marked(page).waitFor(isGone);
+		const closed = page.getByRole("button", { name: /New messages$/, expanded: false });
+		await closed.waitFor();
+		await poll(() => shown.count()).toBe(1);
+
+		await marked(phone.page).click();
+		await messages(phone.page).getByText("The draft is ready.").waitFor();
+		await trigger("Toggle Sidebar").waitFor();
+		await poll(() => shown.count()).toBe(0);
+		await closed.waitFor(isGone);
+	}, 60_000);
+
+	it("never draws the mark on the conversation being read, however late its read is reported", async () => {
+		const { botId, answers, device } = await setUp();
+		const { page, unread } = await device();
+		let release = () => {};
+		const isReleased = new Promise<void>((resolve) => (release = resolve));
+		await page.route(`**/bots/${botId}/read`, async (route) => {
+			await isReleased;
+			await route.continue();
+		});
+		await page.evaluate(() => {
+			const kept = window as Window & { wasMarked?: boolean };
+			const look = () => {
+				if (document.querySelector('[title="New messages"]')) kept.wasMarked = true;
+			};
+			new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+		});
+		await answers("Ditto", "Read as it arrived.");
+		await messages(page).getByText("Read as it arrived.").waitFor();
+		await poll(unread).toEqual([botId]);
+
+		release();
+		await poll(unread).toEqual([]);
+		expect(
+			await page.evaluate(() => (window as Window & { wasMarked?: boolean }).wasMarked),
+		).toBeUndefined();
 	}, 60_000);
 
 	it("clears a message that arrives in the visible conversation, but not one in a hidden tab", async () => {
@@ -401,10 +477,13 @@ describe("which bots wrote while the owner was away (#215)", () => {
 		await answers("Ditto", "Said to a hidden tab.");
 		await messages(page).getByText("Said to a hidden tab.").waitFor();
 		await poll(unread).toEqual([botId]);
+		const ditto = page.getByRole("link", { name: /^Ditto New messages/ });
+		await ditto.waitFor();
 		expect(reads).toHaveLength(readBefore);
 
 		await setVisibility(page, "visible");
 		await poll(unread).toEqual([]);
+		await ditto.waitFor(isGone);
 	}, 60_000);
 
 	it("keeps the mark while the open page hasn't shown the newest message, and never moves the position back", async () => {

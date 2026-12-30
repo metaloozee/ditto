@@ -1200,7 +1200,7 @@ const PARTS: Record<string, Part> = {
 	},
 };
 
-const BOT_STATES: readonly BotState[] = ["waiting", "working", "done", "failed", "paused"];
+const BOT_STATES: readonly BotState[] = ["waiting", "working", "failed", "paused"];
 
 function Crowded({
 	text,
@@ -1236,6 +1236,7 @@ function Crowded({
 			onSignOut={noop}
 			bots={isLoading ? undefined : bots}
 			activity={isLoading ? undefined : Object.fromEntries(shown)}
+			unread={isLoading ? undefined : bots.map(({ id }) => id)}
 			activeBot={open}
 			onSelectBot={(id) => setOpen(id ?? "")}
 			threads={{

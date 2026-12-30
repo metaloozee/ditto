@@ -10,6 +10,7 @@ import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
 import { address, call, gitHubApp, withCode } from "../models/private-code.ts";
 import {
+	failNextWorkersAiRequest,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
@@ -301,9 +302,9 @@ describe("the Desk (#113)", () => {
 		},
 	);
 
-	it("shows each bot's state in the sidebar, and forgets a finished one once it is opened, on every page", async () => {
+	it("shows each bot's state in the sidebar, and forgets its news and its failure once it is opened, on every page", async () => {
 		const signedIn = await setUp();
-		const { context, workspaceId, writer } = signedIn;
+		const { accountId, context, workspaceId, writer } = signedIn;
 		const page = await home(signedIn);
 		const other = await home(signedIn);
 		const row = (on: Page) => on.getByRole("button", { name: /^Writer/ });
@@ -315,12 +316,21 @@ describe("the Desk (#113)", () => {
 		if (!asked) throw new Error("Nothing asked");
 		await says(signedIn, "Writer", "It stays unpushed.");
 		expect((await answer(signedIn, asked, "decline", "desk")).status).toBe(200);
-		await row(page).getByText("Finished, not seen yet").waitFor();
-		await row(other).getByText("Finished, not seen yet").waitFor();
+		for (const on of [page, other]) await row(on).getByText("New messages").waitFor();
+		await row(page).getByText("Ship the launch post").waitFor({ state: "detached" });
+
+		await failNextWorkersAiRequest({ status: 400, account: accountId });
+		await post(context, workspaceId, writer, "Draw the launch hero");
+		for (const on of [page, other]) {
+			await row(on).getByText("Failed").waitFor();
+			await row(on).getByText("New messages").waitFor();
+		}
 
 		await row(page).click();
-		await row(page).getByText("Finished, not seen yet").waitFor({ state: "detached" });
-		await row(other).getByText("Finished, not seen yet").waitFor({ state: "detached" });
+		for (const on of [page, other]) {
+			await row(on).getByText("Failed").waitFor({ state: "detached" });
+			await row(on).getByText("New messages").waitFor({ state: "detached" });
+		}
 
 		const notLatest = await context.request.post(
 			at(workspaceId, `/bots/${writer}/turns/not-the-latest/seen`),

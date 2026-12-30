@@ -62,10 +62,10 @@ export const ACTIVITY: Record<string, ShownActivity> = {
 	ditto: { state: "working", about: "Ship the launch post today" },
 	writer: { state: "waiting", about: "Put the launch post in the CMS" },
 	researcher: { state: "working", about: "Check what Vercel charges per seat" },
-	analyst: { state: "done", about: "Work out what 40 seats cost on each plan" },
 	designer: { state: "failed", about: "Draw the launch hero" },
 	translator: { state: "paused", about: "Put the launch post in German" },
 };
+export const UNREAD = ["analyst", "designer"];
 
 export const SCOUT = { name: "Scout", deleted: true };
 export const sampleFile = (
