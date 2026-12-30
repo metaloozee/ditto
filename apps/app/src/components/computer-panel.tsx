@@ -7,9 +7,10 @@ import { ScreenFrame } from "#/components/bot-screen.tsx";
 import { type ComputerPower, ComputerPowerControl } from "#/components/computer-power.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs.tsx";
+import { cn } from "#/lib/cn.ts";
 
 export interface PanelTab {
-	id: "files" | "memory";
+	id: "files" | "memory" | "schedules";
 	label: string;
 	count?: number;
 	waiting?: string;
@@ -40,9 +41,15 @@ export function ComputerPanel({
 	onOpenSettings?: () => void;
 }) {
 	const chosen = tabs.find(({ id }) => id === tab) ?? tabs[0];
+	const isCrowded = tabs.length > 2;
 	const starting = power?.moving === "starting";
 	const settings = onOpenSettings && (
-		<PanelAction icon={Settings02Icon} name={`${name}’s settings`} onClick={onOpenSettings}>
+		<PanelAction
+			icon={Settings02Icon}
+			name={`${name}’s settings`}
+			onClick={onOpenSettings}
+			isBare={isCrowded}
+		>
 			Settings
 		</PanelAction>
 	);
@@ -86,9 +93,9 @@ export function ComputerPanel({
 					<div className="flex shrink-0 items-center justify-between gap-2">
 						<TabsList aria-label="In this panel" className="max-md:h-10!">
 							{tabs.map(({ id, label, count, waiting }) => (
-								<TabsTrigger key={id} value={id} className="px-3">
+								<TabsTrigger key={id} value={id} className={isCrowded ? "gap-1 px-2" : "px-3"}>
 									{label}
-									<Count of={count} />
+									<Count of={count} className={cn(isCrowded && "@max-[20rem]:hidden")} />
 									{waiting && (
 										<span className="size-2 rounded-full bg-accent" title={waiting}>
 											<span className="sr-only">{waiting}</span>
@@ -118,20 +125,24 @@ export function ComputerPanel({
 	);
 }
 
-function Count({ of }: { of: number | undefined }) {
+function Count({ of, className }: { of: number | undefined; className?: string }) {
 	if (!of) return null;
-	return <span className="text-caption font-normal text-ink/70 tabular-nums">{of}</span>;
+	return (
+		<span className={cn("text-caption font-normal text-ink/70 tabular-nums", className)}>{of}</span>
+	);
 }
 
 export function PanelAction({
 	icon,
 	name,
 	onClick,
+	isBare = false,
 	children,
 }: {
 	icon: typeof Settings02Icon;
 	name: string;
 	onClick: () => void;
+	isBare?: boolean;
 	children: string;
 }) {
 	return (
@@ -142,7 +153,7 @@ export function PanelAction({
 			className="-me-2 px-2 text-ink/70 hover:text-ink max-md:h-10"
 		>
 			<HugeiconsIcon icon={icon} />
-			<span className="@max-[19rem]:hidden">{children}</span>
+			<span className={isBare ? "hidden" : "@max-[19rem]:hidden"}>{children}</span>
 		</Button>
 	);
 }
