@@ -15,6 +15,7 @@ const startSchema = z.object({
 const saySchema = z.object({
 	operation,
 	text: z.string().check(z.minLength(1), z.maxLength(THREAD_MESSAGE_LENGTH)),
+	zone: z.optional(z.string()),
 });
 const addSchema = z.object({ bot: botId });
 

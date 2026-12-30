@@ -58,6 +58,8 @@ import {
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { PushApprovalRequest } from "#/components/push-requests.tsx";
+import { SkippedRunCard } from "#/components/scheduled-run.tsx";
+import { BotSchedules } from "#/components/schedules.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -67,6 +69,7 @@ import { toast } from "#/components/ui/toast.tsx";
 import { MessagesSkeleton, WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	DOCKED,
+	useDocked,
 	type Draft,
 	listNames,
 	type TeamBot,
@@ -84,13 +87,14 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
+import { useBotSchedules } from "#/hooks/use-schedules.tsx";
 import { useVisible } from "#/hooks/use-visible.ts";
 import { useWorkThreads } from "#/hooks/use-work-threads.tsx";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { CODE_RETURNS, type CodeReturn, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
-import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
+import { isUnseen, markRead, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot, type OpenedBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
@@ -122,6 +126,7 @@ import {
 import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
 import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
+import { newestPaused, newestRuns, placeOfSkips } from "#/lib/schedule-words.ts";
 import {
 	changeSiteRequest,
 	readPastedList,
@@ -226,6 +231,7 @@ const RING_MS = 1800;
 interface Session {
 	exchanges: Exchange[];
 	earlier: number | null;
+	botWroteAt: number;
 	override: Pair | undefined;
 	memory: Fact[];
 }
@@ -243,6 +249,7 @@ function captionOf({ result, assignment, thread }: Exchange): string | undefined
 const opened = (bot: OpenedBot): Session => ({
 	exchanges: arrived(bot.history, bot.pending),
 	earlier: bot.history.earlier,
+	botWroteAt: bot.history.botWroteAt ?? 0,
 	override: bot.override ?? undefined,
 	memory: bot.memory,
 });
@@ -830,14 +837,24 @@ function Home() {
 		onOpenConversation: select,
 	});
 	const isVisible = useVisible();
-	const isRead = isVisible && ready && !page && !desk.link.open && !threads.thread;
+	const docked = useDocked();
+	const isCoveredByWorkThread = workThreads.opened !== undefined && !docked;
+	const isRead =
+		isVisible && ready && !page && !desk.link.open && !threads.thread && !isCoveredByWorkThread;
+	const unread = desk.unread.filter((bot) => !isRead || bot !== botId);
 	const latest = desk.activity[botId];
+	const shownUpTo = session?.botWroteAt ?? 0;
+	const isUnread = shownUpTo > 0 && desk.unread.includes(botId);
 	usePolling({
-		read: async () => latest && markSeen(workspaceId, botId, latest.turn),
+		read: () =>
+			Promise.all([
+				isUnseen(latest) && markSeen(workspaceId, botId, latest.turn),
+				isUnread && markRead(workspaceId, botId, shownUpTo),
+			]),
 		onAnswer: () => {},
 		everyMs: SEEN_RETRY_MS,
-		enabled: isRead && isUnseen(latest),
-		subject: latest?.turn,
+		enabled: isRead && (isUnseen(latest) || isUnread),
+		subject: `${botId}:${latest?.turn}:${shownUpTo}`,
 	});
 	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
 	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
@@ -1014,6 +1031,10 @@ function Home() {
 				const someWaitEnded = waited.some(({ key }) => !stillWait.some((each) => each.key === key));
 				if (someWaitEnded) void refreshAccess();
 				changeExchanges(id, (all) => apply(all, event));
+				if (event.type === "turn" || event.type === "sync") {
+					const { botWroteAt = 0 } = event;
+					change(id, (was) => ({ botWroteAt: Math.max(was.botWroteAt, botWroteAt) }));
+				}
 				const ended = event.type === "turn" && event.turn.status !== "running";
 				const rejoined = event.type === "sync" && !fresh.current.delete(id);
 				if (ended || rejoined) {
@@ -1037,6 +1058,7 @@ function Home() {
 		ready,
 		workspaceId,
 		botId,
+		change,
 		changeExchanges,
 		refreshAccess,
 		refreshMemory,
@@ -1339,9 +1361,53 @@ function Home() {
 					)
 			: [];
 
+	const latestRun = started.at(-1);
+	const schedules = useBotSchedules({
+		workspaceId,
+		bot: botId,
+		enabled:
+			ready &&
+			!inThread &&
+			(panel === "computer" ||
+				started.some(({ schedule, reportsOnSchedule }) => schedule ?? reportsOnSchedule)),
+		moved: [
+			latestRun?.id,
+			latestRun?.status,
+			...desk.pausedSchedules
+				.filter(({ bot }) => bot === botId)
+				.map(({ schedule }) => `${schedule.id} ${schedule.paused?.at}`),
+		].join(" "),
+	});
+	const newestRunKeys = newestRuns(started);
+	const skips = placeOfSkips(schedules.listed ?? [], started);
+	const newestPausedId = newestPaused(schedules.listed ?? [], started);
+	const standingOf = ({ key, schedule, reportsOnSchedule }: Exchange) => {
+		const id = (schedule ?? reportsOnSchedule)?.id;
+		const isSkipNewer = skips.some((each) => each.schedule.id === id && each.isNewest);
+		return newestRunKeys.has(key) && !isSkipNewer
+			? schedules.listed?.find((each) => each.id === id)
+			: undefined;
+	};
+	const skippedAfter = (key: string) =>
+		skips
+			.filter(({ after }) => after === key)
+			.map(({ schedule, isNewest }) => (
+				<MessageScrollerItem key={`skipped:${schedule.id}`} messageId={`skipped:${schedule.id}`}>
+					<Conversation>
+						<SkippedRunCard
+							schedule={schedule}
+							isNewest={isNewest}
+							isNewestPaused={schedule.id === newestPausedId}
+							doors={schedules.doors}
+							now={schedules.now}
+						/>
+					</Conversation>
+				</MessageScrollerItem>
+			));
+
 	const showsRequests = botId !== ditto.id;
-	const hidesMessage = ({ result }: Exchange) =>
-		result !== undefined && (result.workThread || !showsRequests);
+	const hidesMessage = ({ result, schedule }: Exchange) =>
+		schedule !== undefined || (result !== undefined && (result.workThread || !showsRequests));
 	const threadCards = workThreads.cardsIn(botId, started);
 	const followingOf = (key: string) =>
 		updates
@@ -1371,7 +1437,11 @@ function Home() {
 			caption: captionOf(exchange),
 			replies: [],
 			...sentAt(exchange.at),
-			following: [threadCards.after(exchange.key), ...followingOf(exchange.key)],
+			following: [
+				threadCards.after(exchange.key),
+				...followingOf(exchange.key),
+				...skippedAfter(exchange.key),
+			],
 			after: (
 				<ExchangeAfter
 					exchange={exchange}
@@ -1398,6 +1468,13 @@ function Home() {
 					onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
 					access={access}
 					botPair={override ?? view.defaultPair ?? undefined}
+					schedule={{
+						stillThere: standingOf(exchange),
+						isNewestPaused:
+							(exchange.schedule ?? exchange.reportsOnSchedule)?.id === newestPausedId,
+						doors: schedules.doors,
+						now: schedules.now,
+					}}
 					link={link}
 					onRetry={() => socket.current?.retry()}
 					onResume={(pair) => void resume(botId, exchange.id, pair)}
@@ -1579,12 +1656,32 @@ function Home() {
 									/>
 								),
 							},
+							{
+								id: "schedules" as const,
+								label: "Schedules",
+								count: schedules.listed?.length,
+								content: (
+									<BotSchedules
+										key={botId}
+										bot={name}
+										schedules={schedules.listed}
+										doors={schedules.doors}
+										onRetry={schedules.retry}
+										here={schedules.here}
+										now={schedules.now}
+									/>
+								),
+							},
 						]),
 			]}
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
-			activity={shownActivity(desk.activity, desk.waiting, isRead ? botId : undefined)}
+			activity={shownActivity(desk.activity, desk.waiting, {
+				open: isRead ? botId : undefined,
+				unread,
+			})}
+			unread={unread}
 			onSelectBot={(id) => show({ bot: id })}
 			onApproachBot={openConversation}
 			threads={threads.links}
@@ -1689,6 +1786,7 @@ function Home() {
 					/>
 					{threads.sheets}
 					{workThreads.sheet}
+					{schedules.sheets}
 				</>
 			}
 			panelActions={threads.panelActions}

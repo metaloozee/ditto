@@ -107,7 +107,7 @@ export class Threads {
 		from: Sender,
 		operation: string,
 		text: string,
-		read?: AppsRead,
+		{ zone, ...read }: AppsRead & { zone?: string } = {},
 	): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
 		const seen = `threadPost:${id}:${by}:${operation}`;
@@ -151,7 +151,10 @@ export class Threads {
 				return entry;
 			}
 			if (isStop) this.#stopAll(thread);
-			else for (const bot of asked) this.#send(thread, bot.id, post, entry.seq);
+			else {
+				const asking = { ...post, ...(sender === "owner" && zone ? { zone } : {}) };
+				for (const bot of asked) this.#send(thread, bot.id, asking, entry.seq);
+			}
 			return entry;
 		});
 	}
@@ -437,7 +440,12 @@ export class Threads {
 		return kept;
 	}
 
-	#send(thread: GroupThreadRecord, bot: string, post: ThreadPost, seq: number): void {
+	#send(
+		thread: GroupThreadRecord,
+		bot: string,
+		post: ThreadPost & Pick<ThreadDelivery, "zone">,
+		seq: number,
+	): void {
 		const readKey = `threadRead:${thread.id}:${bot}`;
 		const heldKey = `threadHeld:${thread.id}:${bot}`;
 		const read = this.#kv.get<number>(readKey) ?? 0;

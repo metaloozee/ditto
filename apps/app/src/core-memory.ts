@@ -12,6 +12,7 @@ import {
 	type FactVersion,
 	type MovedFact,
 	refOf,
+	scheduledIn,
 } from "./bot-rpc.ts";
 
 export type SourceColumns = {
@@ -55,7 +56,7 @@ export function sourceOf(row: SourceColumns): FactSource {
 		case "bot":
 			return { kind: "bot", bot: row.source_ref, ...turn, at };
 		case "message":
-			return { kind: "message", turnId: row.source_turn, at };
+			return { kind: "message", turnId: row.source_turn, at, ...scheduledIn(row.source_ref) };
 	}
 }
 

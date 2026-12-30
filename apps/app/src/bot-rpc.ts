@@ -54,10 +54,127 @@ export interface TurnSiteRequest {
 
 export type JoinedResult = Omit<ReturnedResult, "within" | "appsRead">;
 
+export interface TurnSchedule {
+	id: string;
+	due: string;
+	zone: string;
+	what: string;
+	asked: string;
+	timeTheySet?: string;
+	rule?: string;
+	startedNow?: true;
+	saysItPaused?: true;
+}
+
+export const WEEKDAYS = [
+	"monday",
+	"tuesday",
+	"wednesday",
+	"thursday",
+	"friday",
+	"saturday",
+	"sunday",
+] as const;
+
+export type Weekday = (typeof WEEKDAYS)[number];
+
+export type RepeatingRule = { times: string[] } & (
+	| { every: "day" }
+	| { every: "week"; weekdays: Weekday[] }
+	| { every: "month"; monthDays: number[] }
+);
+
+export type ScheduleTime = { kind: "once"; at: string } | { kind: "repeats"; rule: RepeatingRule };
+
+export type StillGoing = "queued" | "running" | "owner" | "model" | "handed-on";
+
+export interface RunEnd {
+	outcome: "completed" | "failed" | "stopped";
+	problem?: string;
+}
+
+export interface LastRun extends Partial<RunEnd> {
+	turn: string;
+	due: string;
+	startedNow?: true;
+	skipped?: { due: string; because: StillGoing; times: number };
+}
+
+export type SchedulePause = { at: string } & (
+	| { by: "owner" }
+	| { by: "failures"; problem?: string }
+);
+
+interface DrawnFrom {
+	read?: Untrusted;
+	appsRead?: string[];
+}
+
+export interface Schedule extends DrawnFrom {
+	id: string;
+	operation: string;
+	what: string;
+	asked: string;
+	timeTheySet?: string;
+	zone: string;
+	when: ScheduleTime;
+	next: string | null;
+	lastPlanned?: string;
+	last?: LastRun;
+	failures?: number;
+	paused?: SchedulePause;
+	createdAt: string;
+}
+
+export interface ScheduleView extends Pick<
+	Schedule,
+	| "id"
+	| "what"
+	| "asked"
+	| "zone"
+	| "when"
+	| "next"
+	| "lastPlanned"
+	| "last"
+	| "paused"
+	| "createdAt"
+> {
+	rule?: string;
+	going: boolean;
+	waits?: true;
+}
+
+export interface ScheduleEdit {
+	what: string;
+	zone: string;
+	when: ScheduleTime;
+}
+
+export type EditRefusal = "words" | "zone" | "time" | "rule" | "often" | "passed" | "over";
+
+export type ScheduleChange<Refusal extends string = "over" | "passed"> =
+	| { changed: ScheduleView }
+	| { refused: Refusal };
+
+export interface ScheduledRun extends DrawnFrom {
+	id: string;
+	schedule: string;
+	what: string;
+	asked: string;
+	timeTheySet?: string;
+	zone: string;
+	due: string;
+	rule?: string;
+	startedNow?: true;
+}
+
 export interface Turn {
 	id: string;
 	pair: Pair;
 	message: string;
+	zone?: string;
+	schedule?: TurnSchedule;
+	reportsOnSchedule?: TurnSchedule;
 	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
@@ -98,6 +215,14 @@ export interface Turn {
 	shared?: TurnShare;
 	followed?: Followed[];
 }
+
+export const isStartedByOwner = ({
+	assignment,
+	result,
+	thread,
+	schedule,
+}: Pick<Turn, "assignment" | "result" | "thread" | "schedule">): boolean =>
+	!assignment && !result && !schedule && (!thread || thread.from === "owner");
 
 export const awaitsCommand = ({
 	waitsForAnswers = [],
@@ -158,6 +283,7 @@ export interface Queued {
 	message: string;
 	queuedAt: string;
 	key?: string;
+	zone?: string;
 	steering?: string;
 	placedAs?: string;
 }
@@ -171,12 +297,13 @@ export interface Pending {
 export interface History {
 	turns: Turn[];
 	earlier: number | null;
+	botWroteAt?: number;
 }
 
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	speaker: "owner" | "requester" | "member" | "bot";
+	speaker: "owner" | "requester" | "member" | "schedule" | "bot";
 	text: string;
 	at: string;
 }
@@ -211,7 +338,12 @@ export type Untrusted =
 	| { kind: "app"; app: string }
 	| { kind: "bot"; bot: string };
 
-export function refOf(source: Untrusted | { kind: "message" }): string {
+const FROM_SCHEDULED_WORK = "scheduled";
+
+export const scheduledIn = (ref: string) =>
+	ref === FROM_SCHEDULED_WORK ? { scheduled: true as const } : {};
+
+export function refOf(source: Untrusted | { kind: "message"; scheduled?: true }): string {
 	switch (source.kind) {
 		case "computer":
 			return "the shared computer";
@@ -224,12 +356,12 @@ export function refOf(source: Untrusted | { kind: "message" }): string {
 		case "bot":
 			return source.bot;
 		case "message":
-			return "";
+			return source.scheduled ? FROM_SCHEDULED_WORK : "";
 	}
 }
 
 export type FactSource = (
-	| { kind: "message"; turnId: string }
+	| { kind: "message"; turnId: string; scheduled?: true }
 	| (Untrusted & { turnId?: string })
 ) & { at: string };
 
@@ -290,8 +422,9 @@ export type ConversationEvent =
 			tasks?: TaskView[];
 			workThreads?: WorkThreadView[];
 			unsent?: Queued[];
+			botWroteAt?: number;
 	  } & Pending)
-	| { type: "turn"; turn: Turn; key?: string }
+	| { type: "turn"; turn: Turn; key?: string; botWroteAt?: number }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
 	| { type: "unsent"; unsent: Queued[] }
@@ -316,6 +449,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		key?: string,
 		steer?: boolean,
 		takes?: string[],
+		zone?: string,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;
@@ -366,6 +500,16 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		turnId: string,
 	): Promise<{ kept: string } | { refused: string }>;
 	idleSoon(accountId: string): Promise<void>;
+	schedules(): Promise<ScheduleView[]>;
+	pauseSchedule(id: string): Promise<ScheduleChange | null>;
+	resumeSchedule(accountId: string, id: string): Promise<ScheduleChange | null>;
+	editSchedule(
+		accountId: string,
+		id: string,
+		edit: ScheduleEdit,
+	): Promise<ScheduleChange<EditRefusal> | null>;
+	runSchedule(accountId: string, id: string): Promise<ScheduleChange<"going"> | null>;
+	deleteSchedule(id: string, how: { stopsRun: boolean }): Promise<"deleted" | "run-begun" | null>;
 }
 
 export type FactEdit =

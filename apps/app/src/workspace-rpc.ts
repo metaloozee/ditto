@@ -14,6 +14,7 @@ import type {
 	FactChange,
 	FactEdit,
 	MovedFact,
+	ScheduleView,
 	TurnPublication,
 	TurnSteer,
 	TurnStatus,
@@ -694,9 +695,33 @@ export interface ThreadDelivery extends ThreadPost {
 	thread: ThreadRef;
 	earlier: ThreadPost[];
 	owner?: string;
+	zone?: string;
 	catchUpFor?: string;
 	caughtUp?: number;
 }
+
+export interface HandedOn {
+	going?: "owner" | "handed-on";
+	failed?: string;
+	reports: string[];
+}
+
+export interface TeamSchedules {
+	schedules: (ScheduleView & { bot: Member })[];
+	missing: Member[];
+}
+
+export interface SchedulesOfBot {
+	ids: string[];
+	pausedThemselves: ScheduleView[];
+}
+
+export interface DeskSchedule {
+	schedule: ScheduleView;
+	bot: string;
+}
+
+export type HeldSchedules = "held" | "full" | "not-a-member";
 
 export type ThreadRefused = { missing: true } | { refused: string };
 
@@ -881,6 +906,11 @@ export interface BotActivity {
 	seen?: true;
 }
 
+export interface ReadPosition {
+	wrote: number;
+	read: number;
+}
+
 export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 
 export const MAX_TASK_DEPTH = 2;
@@ -1012,8 +1042,15 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	readsTogether(bot: string, turn: string, joined: string[]): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	holdSchedules(bot: string, schedules: SchedulesOfBot): Promise<HeldSchedules>;
+	schedules(): Promise<TeamSchedules>;
+	handedOnIn(bot: string, turn: string): HandedOn;
+	stopHandedOn(bot: string, turn: string): Promise<string[]>;
+	withdrawRequestsOf(bot: string, turns: string[]): Promise<void>;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
+	botWrote(bot: string, position: number): void;
+	conversationRead(bot: string, position: number): boolean;
 	timeline(knownRevision?: string): Promise<TimelineRead>;
 	threads(): Promise<GroupThreadRecord[]>;
 	thread(id: string, after?: number): Promise<ThreadRead | null>;
@@ -1024,7 +1061,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	}): Promise<{ started: GroupThreadRecord } | { refused: string }>;
 	sayInThread(
 		id: string,
-		said: { operation: string; text: string },
+		said: { operation: string; text: string; zone?: string },
 	): Promise<{ said: ThreadEntry } | ThreadRefused>;
 	changeThread(
 		id: string,

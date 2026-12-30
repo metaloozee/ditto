@@ -89,10 +89,15 @@ export interface IncludedGrant extends GrantedPair {
 		| { url: string; model: Pick<OperatorModel, "id" | "contextWindow" | "maxTokens"> };
 }
 
+export interface NoModel {
+	refused: "no-model";
+	gone?: { what: "connection" | "model"; pair: Pair };
+}
+
 export type Grant =
 	| OwnGrant
 	| IncludedGrant
-	| { refused: "no-model"; gone?: "connection" | "model" }
+	| NoModel
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
 export interface Tidy {

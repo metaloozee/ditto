@@ -883,9 +883,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		}
 		if (!wanted) return { refused: "no-model" };
 		const connection = this.#connection(wanted.connectionId);
-		if (!connection) return { refused: "no-model", gone: "connection" };
+		if (!connection) {
+			return { refused: "no-model", gone: { what: "connection", pair: wanted } };
+		}
 		const model = connection.models.find((each) => each.id === wanted.model);
-		if (!model) return { refused: "no-model", gone: "model" };
+		if (!model) return { refused: "no-model", gone: { what: "model", pair: wanted } };
 		const granted = { connectionId: wanted.connectionId, model: model.id };
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(granted.connectionId));
 		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
@@ -908,14 +910,16 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#grantIncluded(wanted: Pair): Grant {
 		const source = this.#included();
 		const pair = offeredPair({ connections: [], included: source ?? undefined }, wanted);
-		if (!source || !pair) return { refused: "no-model", gone: "model" };
+		if (!source || !pair) {
+			return { refused: "no-model", gone: { what: "model", pair: wanted } };
+		}
 		const reached = this.#spending.reached();
 		if (reached) return { refused: "interrupted", pair, fault: this.#limitFault(reached) };
 		const stored = this.ctx.storage.kv.get<StoredFault>(faultKey(sourceOf(pair)));
 		if (stored) return { refused: "interrupted", pair, fault: bare(stored) };
 		if (source.through === "workers-ai") return { ...this.#granted(pair), included: "workers-ai" };
 		const model = source.models.find(({ id }) => id === pair.model);
-		if (!model) return { refused: "no-model", gone: "model" };
+		if (!model) return { refused: "no-model", gone: { what: "model", pair: wanted } };
 		const { id, contextWindow, maxTokens } = model;
 		const included = { url: source.url, model: { id, contextWindow, maxTokens } };
 		return { ...this.#granted(pair), included };

@@ -54,7 +54,7 @@ _Avoid_: Bot model
 
 **Turn**
 
-One message from the owner to a bot and the bot's reply. A turn keeps the pair it started on, unless the owner resumes it on another.
+One message from the owner to a bot and the bot's reply. A schedule, a task, a result or a message in a group thread can start one too; none of those counts as the owner writing. A turn keeps the pair it started on, unless the owner resumes it on another.
 
 **Steer**
 
@@ -84,13 +84,18 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup, work threads and schedules go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Work thread**
 
 A separate session of one bot, which does one piece of longer work the owner asked that bot for while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so no other bot talks in it. The owner can write to it while it works. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
 _Avoid_: Subagent, background job. “Thread” alone in documents, though the interface says it where only a work thread can be meant
+
+**Schedule**
+
+Work the owner asked one bot to do at a later time, once or repeatedly, such as a reminder or a summary every weekday. In a conversation, only a turn the owner's own message started can make or cancel one. The owner can also edit, pause, resume, run or delete one themselves. An edit of what it does becomes the owner's words for it, and a run that hasn't begun uses them. Pausing or deleting keeps such a run from starting. Only deleting changes a run that has begun: after a warning, it stops the run and the work it handed on. **Run now** starts one run at once, also of a paused schedule, and leaves the planned ones as they were. A schedule keeps the owner's words, the time or the repeating rule, and the time zone it was asked for in. A rule names days of the week or month and local times, at least an hour apart. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A run that repeats is skipped, and noted, while the last one is still going: waiting to start, for the owner or for its model, or with a task or work thread it started unfinished. A one-time run waits for it instead. After downtime there is one late run. A run fails too when no model is left for it. Three failed runs in a row pause the schedule, and the bot's conversation says so. A run the owner stopped or started with Run now neither counts nor breaks the row. A workspace holds up to 20 that are still to run or paused.
+_Avoid_: Reminder as the general name, cron, automation, job
 
 **Task**
 
@@ -134,7 +139,7 @@ _Avoid_: Avatar, icon
 
 **Bot panel**
 
-The panel beside a conversation that opens from a bot's face or a group thread's name. It holds the shared computer, with the bot's settings and memory or the thread's members.
+The panel beside a conversation that opens from a bot's face or a group thread's name. It holds the shared computer, with the bot's settings, memory and schedules or the thread's members.
 _Avoid_: Right panel, right sidebar
 
 **Shared computer**
@@ -196,7 +201,7 @@ A file a bot publishes as the output of a task. The owner can open it after the 
 
 **Desk**
 
-The workspace owner’s inbox for every request from any bot that needs a decision. Each request also appears in the conversation it came from, and answering it in either place answers it in both.
+The workspace owner’s inbox for every request from any bot that needs a decision, and every **Schedule** that paused itself. Each request also appears in the conversation it came from, and answering it in either place answers it in both. A schedule that paused itself isn’t a request: no bot waits on it. It stays there with its reason until the owner resumes or deletes it.
 _Avoid_: Queue, notifications
 
 **Group thread**

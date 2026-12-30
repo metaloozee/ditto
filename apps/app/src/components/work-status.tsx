@@ -64,12 +64,14 @@ export function ReplyBubble({
 	running,
 	work,
 	use,
+	bare = false,
 	children,
 }: {
 	text: string;
 	running: boolean;
 	work?: TurnWork | false;
 	use?: UsedApp;
+	bare?: boolean;
 	children?: React.ReactNode;
 }) {
 	const [isWatched] = useState(running);
@@ -79,9 +81,15 @@ export function ReplyBubble({
 	const status = running && work !== false && (work ?? (hasWords ? undefined : "thinking"));
 	useFollowEnd(bubble, shown);
 	return (
-		<ConversationBubble ref={bubble} aria-busy={running}>
+		<ConversationBubble ref={bubble} aria-busy={running} className={cn(bare && "sm:max-w-full")}>
 			{hasWords && (
-				<ConversationContent className={cn("whitespace-pre-line", isWatched && "message-in")}>
+				<ConversationContent
+					className={cn(
+						"whitespace-pre-line",
+						isWatched && "message-in",
+						bare && "rounded-none! bg-transparent p-0",
+					)}
+				>
 					{shown}
 				</ConversationContent>
 			)}

@@ -14,7 +14,6 @@ const latest = (status: BotActivity["status"], seen?: true): BotActivity => ({
 describe("what the sidebar says a bot is doing", () => {
 	it.each([
 		["running", "working"],
-		["completed", "done"],
 		["failed", "failed"],
 		["paused", "paused"],
 		["interrupted", "paused"],
@@ -26,10 +25,17 @@ describe("what the sidebar says a bot is doing", () => {
 
 	it.each([
 		["one the owner stopped", latest("stopped")],
-		["one seen to finish", latest("completed", true)],
+		["one that finished", latest("completed")],
 		["one seen to fail", latest("failed", true)],
 	])("shows nothing for %s", (_, activity) => {
 		expect(shownActivity({ writer: activity }, [])).toEqual({});
+	});
+
+	it("says what an unread bot wrote about, with no state once its turn is over", () => {
+		const activity = { writer: latest("completed"), analyst: latest("completed") };
+		expect(shownActivity(activity, [], { unread: ["writer"] })).toEqual({
+			writer: { about: "Ship the launch post" },
+		});
 	});
 
 	it("puts a waiting request before the turn that asked, and shows one with no turn", () => {
@@ -39,16 +45,17 @@ describe("what the sidebar says a bot is doing", () => {
 		});
 	});
 
-	it("doesn't call the open conversation unseen, but still says it is working", () => {
-		expect(shownActivity({ writer: latest("completed") }, [], "writer")).toEqual({});
-		expect(shownActivity({ writer: latest("running") }, [], "writer")).toMatchObject({
+	it("doesn't call the open conversation failed, but still says it is working", () => {
+		expect(shownActivity({ writer: latest("failed") }, [], { open: "writer" })).toEqual({});
+		expect(shownActivity({ writer: latest("running") }, [], { open: "writer" })).toMatchObject({
 			writer: { state: "working" },
 		});
 	});
 
-	it("reports only an ended turn nobody has looked at as unseen", () => {
-		expect(isUnseen(latest("completed"))).toBe(true);
-		expect(isUnseen(latest("completed", true))).toBe(false);
+	it("reports only a failure nobody has looked at as unseen", () => {
+		expect(isUnseen(latest("failed"))).toBe(true);
+		expect(isUnseen(latest("failed", true))).toBe(false);
+		expect(isUnseen(latest("completed"))).toBe(false);
 		expect(isUnseen(latest("running"))).toBe(false);
 		expect(isUnseen(undefined)).toBe(false);
 	});
@@ -80,8 +87,8 @@ describe("what the sidebar says a bot is doing", () => {
 	});
 
 	it("speaks for a closed section with its most urgent bot", () => {
-		expect(mostUrgent(["done", undefined, "working", "waiting"])).toBe("waiting");
-		expect(mostUrgent(["done", "working", "failed"])).toBe("failed");
+		expect(mostUrgent(["paused", undefined, "working", "waiting"])).toBe("waiting");
+		expect(mostUrgent(["paused", "working", "failed"])).toBe("failed");
 		expect(mostUrgent([undefined])).toBeUndefined();
 	});
 });

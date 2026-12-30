@@ -20,6 +20,8 @@ export interface Exchange {
 	joined?: string[];
 	instructed?: Turn["instructed"];
 	thread?: Turn["thread"];
+	schedule?: Turn["schedule"];
+	reportsOnSchedule?: Turn["reportsOnSchedule"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
 	isAwaitingCommand?: boolean;
@@ -63,6 +65,8 @@ export const fromTurn = (turn: Turn): Exchange => ({
 	joined: turn.joined?.map(({ id }) => id),
 	instructed: turn.instructed,
 	thread: turn.thread,
+	schedule: turn.schedule,
+	reportsOnSchedule: turn.reportsOnSchedule,
 	reply: turn.reply,
 	status: turn.status,
 	isAwaitingCommand: turn.status === "paused" && awaitsCommand(turn),

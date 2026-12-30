@@ -14,7 +14,7 @@ import * as React from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Kbd } from "#/components/ui/kbd.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
-import { cameFrom, type MemoryScope, type RememberedFact } from "#/lib/memory.ts";
+import { cameFrom, messageInWords, type MemoryScope, type RememberedFact } from "#/lib/memory.ts";
 
 export type FindResult =
 	| { kind: "message"; exchange: string }
@@ -300,7 +300,7 @@ function MemoryMatch({
 					{scope === "team" ? "Shared profile" : `${name}’s memory`} ·{" "}
 					{source.kind !== "message"
 						? `${cameFrom(source)}${fact.unverified ? ", unverified" : ""}`
-						: `from your message${source.via ? ` to ${source.via}` : ""}, ${source.when}`}
+						: `${messageInWords(source)}, ${source.when}`}
 				</span>
 				<p dir="auto" className="text-pretty wrap-break-word text-ink/70">
 					<Matched text={fact.versions.at(-1)?.text ?? ""} query={query} />

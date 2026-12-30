@@ -14,6 +14,7 @@ import {
 	type DelegatedTask,
 	type EndedTurn,
 	type Finding,
+	type HandedOn,
 	type InstructionDelivery,
 	type InstructionOrder,
 	MAX_INSTRUCTIONS,
@@ -232,6 +233,46 @@ export class Tasks {
 				.map(({ root }) => root),
 		);
 		return all.filter(({ id }) => roots.has(id) && its.has(id));
+	}
+
+	handedOnIn(bot: string, turn: string): HandedOn {
+		const its = this.#all().filter(
+			({ authority }) => authority.bot === bot && authority.turn === turn,
+		);
+		const ids = new Set(its.map(({ id }) => id));
+		const isLeft = (task: Kept) => task.state === "stalled" || isOverdue(task);
+		const own = its.filter(({ parent }) => !parent);
+		const isReportDue = this.deliveries().some(
+			({ kind, task }) => kind === "result" && ids.has(task),
+		);
+		const isGoing = isReportDue || own.some((task) => !isFinal(task) && !isLeft(task));
+		const waits = its.some((task) => !isFinal(task) && waitsOnOwner(task.waitsFor));
+		const going = isGoing ? (waits ? "owner" : "handed-on") : undefined;
+		const failed = own.some(({ state }) => state === "completed")
+			? undefined
+			: own.find((task) => task.state === "failed" || isLeft(task));
+		return {
+			...(going && { going }),
+			...(failed && { failed: failed.title }),
+			reports: [...this.#storage.kv.list<string>({ prefix: "taskWoke:" })].flatMap(([key, task]) =>
+				ids.has(task) ? [key.slice("taskWoke:".length)] : [],
+			),
+		};
+	}
+
+	stopHandedOn(bot: string, turn: string): { cancelled: string[]; reports: string[] } {
+		return this.#storage.transactionSync(() => {
+			const own = this.#all().filter(
+				({ authority, parent }) => !parent && authority.bot === bot && authority.turn === turn,
+			);
+			const cancelled = own.flatMap(({ id }) => this.cancel(id));
+			const { reports } = this.handedOnIn(bot, turn);
+			for (const report of reports) {
+				this.#end(report);
+				this.#storage.kv.delete(`taskDelivery:${report}`);
+			}
+			return { cancelled, reports };
+		});
 	}
 
 	openIn(root: string): DelegatedTask[] {

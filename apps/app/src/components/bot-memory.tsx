@@ -20,8 +20,15 @@ import {
 } from "#/components/ui/dropdown-menu.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { capitalised } from "#/lib/capitalised.ts";
 import { cn } from "#/lib/cn.ts";
-import type { MemoryChange, MemoryScope, RememberedFact, UntrustedSource } from "#/lib/memory.ts";
+import {
+	type MemoryChange,
+	type MemoryScope,
+	messageInWords,
+	type RememberedFact,
+	type UntrustedSource,
+} from "#/lib/memory.ts";
 
 export interface BotMemory {
 	facts: readonly RememberedFact[];
@@ -141,7 +148,7 @@ function Caption({
 				</>
 			) : (
 				<>
-					From your message{source.via && ` to ${source.via}`} · {source.when}
+					{capitalised(messageInWords(source))} · {source.when}
 				</>
 			)}
 		</p>

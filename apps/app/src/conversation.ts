@@ -46,6 +46,7 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
+import { timeIn } from "./lib/schedule-times.ts";
 import { plainText } from "./plain-text.ts";
 import type { ToolOutcome } from "./tool-answer.ts";
 import { COMMAND_SECONDS, SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
@@ -168,13 +169,19 @@ function screenTool(computer: Computer, turnId: () => string | null) {
 	return tool;
 }
 
-const currentTime: ToolRegistration = {
+const currentTimeTool = (zone: () => string | undefined): ToolRegistration => ({
 	name: "current_time",
-	description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
+	description:
+		"Returns the current date and time in UTC, as ISO 8601, and in the owner's time zone when it's known. Takes no arguments.",
 	parameters: obj({}),
 	replay: "safe",
-	execute: async () => ({ output: [{ type: "text", text: new Date().toISOString() }] }),
-};
+	execute: async () => {
+		const now = new Date();
+		const owners = zone();
+		const text = [now.toISOString(), ...(owners ? [`For the owner: ${timeIn(owners, now)}`] : [])];
+		return { output: [{ type: "text", text: text.join("\n") }] };
+	},
+});
 
 const textOf = (message: Pick<AssistantMessage, "content">) =>
 	message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
@@ -709,6 +716,7 @@ export class Conversation {
 			instructions,
 			turnTools = () => [],
 			offers = () => true,
+			zone = () => undefined,
 			sections = [],
 			untrusted = () => false,
 			recall = async () => undefined,
@@ -718,6 +726,7 @@ export class Conversation {
 			instructions: () => string;
 			turnTools?: () => ToolRegistration[];
 			offers?: (tool: string) => boolean;
+			zone?: () => string | undefined;
 			sections?: PromptSection[];
 			untrusted?: (message: Message) => boolean;
 			recall?: (turnId: string) => Promise<string | undefined>;
@@ -748,7 +757,7 @@ export class Conversation {
 		const publish = publishTool(computer, () => this.#turnId);
 		this.#tools = {
 			name: "ditto.tools",
-			tools: [currentTime, openPage, useScreen, shell, publish, ...tools],
+			tools: [currentTimeTool(zone), openPage, useScreen, shell, publish, ...tools],
 		};
 		this.#registry.install({
 			name: "ditto",
@@ -1441,6 +1450,16 @@ export class MessageLog {
 		};
 	}
 
+	lastBotPosition(turnId?: string): number | undefined {
+		const [ofTurn, ...bound] = turnId === undefined ? [""] : ["AND turn_id = ?", turnId];
+		return this.#sql
+			.exec<{ seq: number }>(
+				`SELECT seq FROM ditto_messages WHERE speaker = 'bot' ${ofTurn} ORDER BY seq DESC LIMIT 1`,
+				...bound,
+			)
+			.toArray()[0]?.seq;
+	}
+
 	positionOf(id: string): number | undefined {
 		return this.#sql
 			.exec<{ seq: number }>("SELECT seq FROM ditto_messages WHERE id = ? AND speaker <> 'bot'", id)
@@ -1524,6 +1543,14 @@ function excerpt(text: string, needle: string): string {
 	return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 
+const ASKED_BY: Record<LoggedMessage["speaker"], string> = {
+	owner: "Owner",
+	requester: "Another bot",
+	member: "Another bot",
+	schedule: "Your note for scheduled work",
+	bot: "You",
+};
+
 function recalled(
 	log: MessageLog,
 	query: string,
@@ -1544,10 +1571,7 @@ function recalled(
 		const asked = said.filter((message) => message.speaker !== "bot");
 		return [
 			said[0]?.at ?? "",
-			...asked.map(
-				({ speaker, text }) =>
-					`${speaker === "owner" ? "Owner" : "Another bot"}: ${excerpt(text, needle)}`,
-			),
+			...asked.map(({ speaker, text }) => `${ASKED_BY[speaker]}: ${excerpt(text, needle)}`),
 			...(reply.length ? [`You: ${excerpt(reply.join(""), needle)}`] : []),
 		].join("\n");
 	});

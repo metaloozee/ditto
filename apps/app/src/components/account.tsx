@@ -2,6 +2,7 @@ import {
 	ArrowLeft01Icon,
 	ArrowRight01Icon,
 	CheckmarkCircle02Icon,
+	Clock01Icon,
 	CpuIcon,
 	Globe02Icon,
 	Logout01Icon,
@@ -41,7 +42,7 @@ function MethodIcon({ method }: { method: Method }) {
 
 const methodName = (method: Method) => METHODS[method].name;
 
-export const SETTINGS_SECTIONS = ["account", "models", "rules", "sites"] as const;
+export const SETTINGS_SECTIONS = ["account", "models", "rules", "sites", "schedules"] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
@@ -50,6 +51,7 @@ const SECTIONS = {
 	models: { name: "Models", icon: CpuIcon },
 	rules: { name: "Action rules", icon: Shield01Icon },
 	sites: { name: "Sites", icon: Globe02Icon },
+	schedules: { name: "Schedules", icon: Clock01Icon },
 } as const;
 
 const NAV_ROW =

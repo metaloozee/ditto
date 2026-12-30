@@ -149,6 +149,20 @@ it("refuses another account a remembered workspace, and asks D1 every time", asy
 });
 
 it.each([
+	["GET", "schedules"],
+	["GET", "bots/bot-ada/schedules"],
+	["POST", "bots/bot-ada/schedules/schedule-1/pause"],
+	["POST", "bots/bot-ada/schedules/schedule-1/resume"],
+	["POST", "bots/bot-ada/schedules/schedule-1/run"],
+	["PUT", "bots/bot-ada/schedules/schedule-1"],
+	["DELETE", "bots/bot-ada/schedules/schedule-1"],
+])("refuses another account %s %s", async (method, path) => {
+	const answer = await send("bob", `ws-ada/${path}`, method);
+	expect(answer?.status).toBe(404);
+	expect(reached).toEqual([]);
+});
+
+it.each([
 	["no session", null, ""],
 	["a signed-out session", "ada", "DELETE FROM session WHERE user_id = 'ada'"],
 	["an expired session", "ada", "UPDATE session SET expires_at = 1 WHERE user_id = 'ada'"],

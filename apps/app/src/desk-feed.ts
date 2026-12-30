@@ -8,6 +8,7 @@ import type {
 	DeskAction,
 	DeskApproval,
 	DeskReconnect,
+	DeskSchedule,
 	DeskSite,
 	Member,
 	ReconnectRequest,
@@ -39,7 +40,9 @@ export interface DeskSources {
 	turnTitle: (bot: string, turn: string) => string | undefined;
 	botBehind: (worker: string) => string;
 	workThread: (worker: string) => string | undefined;
+	schedules: () => DeskSchedule[];
 	activity: () => Record<string, BotActivity>;
+	unread: () => string[];
 	recheckActivity: () => Promise<boolean>;
 }
 
@@ -159,7 +162,9 @@ export class DeskFeed {
 					this.#subjects.get(`${request.bot}:${request.turn}`) ??
 					request.app.name,
 			})),
+			schedules: this.#sources.schedules(),
 			activity: this.#sources.activity(),
+			unread: this.#sources.unread(),
 			deleted,
 		});
 	}

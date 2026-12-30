@@ -1,7 +1,7 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 
-import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
+import type { LoggedMessage, Schedule, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
 import type { LimitScope } from "./spending.ts";
 
@@ -53,7 +53,17 @@ export interface BotFaults {
 	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit" | "finish";
+export type HoldPoint =
+	| "thread-start"
+	| "carry-on"
+	| "grant"
+	| "at-limit"
+	| "finish"
+	| "schedule-list"
+	| "tell-wrote"
+	| "tell-schedules";
+
+export type ScheduleDue = { at?: string; alarmOnly?: boolean };
 
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
@@ -66,6 +76,8 @@ export interface BotTestRpc {
 	idleDue(): number | null;
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
+	schedulesKept(): (Schedule & { alarm: number | null })[];
+	makeScheduleDue(accountId: string, id: string, due?: ScheduleDue): Promise<boolean>;
 	failNext(faults: BotFaults): void;
 	pauseErase(ms: number): void;
 	holdAt(point: HoldPoint, hold?: boolean): boolean;

@@ -24,7 +24,7 @@ import type {
 	UsableApp,
 } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
-import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact, ScheduleView, Turn } from "./bot-rpc.ts";
 import { CodeOnComputer } from "./code-on-computer.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
 import { ComputerLifetime } from "./computer-lifetime.ts";
@@ -60,6 +60,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { argumentsAsSent } from "./lib/outgoing-mail.ts";
+import { timeZoneNamed } from "./lib/schedule-times.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
@@ -85,6 +86,7 @@ import {
 	readPullRequestAsked,
 	refusalIn,
 } from "./pull-requests.ts";
+import { MAX_SCHEDULES } from "./schedules.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -189,10 +191,16 @@ import type {
 	TaskAction,
 	TaskFile,
 	TaskView,
+	TeamSchedules,
 	WorkThreadView,
 	Team,
 	StopLoss,
 	BotActivity,
+	HandedOn,
+	HeldSchedules,
+	SchedulesOfBot,
+	DeskSchedule,
+	ReadPosition,
 	UnfinishedTask,
 	Verdict,
 	WorkThreadOrder,
@@ -213,6 +221,9 @@ const FILES_KEPT = "filesBackup:";
 const FILES_UNSAVED = "filesUnsaved";
 const DELETED = "deletedBot:";
 const ACTIVITY = "activity:";
+const READ_POSITION = "readPosition:";
+const SCHEDULES = "schedules:";
+const isUnread = ({ wrote, read }: ReadPosition) => wrote > read;
 const hasEnded = ({ status }: BotActivity) =>
 	status === "completed" || status === "failed" || status === "stopped";
 const REMOVE_FOLDER_MS = 30_000;
@@ -224,6 +235,7 @@ const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
 const MAX_EVIDENCE_BYTES = 8 * 1024 ** 2;
 
 const NOT_A_MEMBER = "This bot is not a member of the workspace.";
+const TURN_WAS_STOPPED = "The owner stopped this turn, so nothing more is handed on.";
 const NO_RESULT = "There is no result to check in this turn.";
 
 const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
@@ -988,6 +1000,7 @@ const WATCH_COMMANDS_MS = 10_000;
 const WATCH_COMMANDS_TEST_MS = 1_000;
 
 const COMMAND_LOOKUP_MS = 30_000;
+const SCHEDULE_LIST_WAIT_MS = 3_000;
 
 const LOOK_AT_PUSHES_MS = 10_000;
 
@@ -1328,7 +1341,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			botBehind: (worker) => this.#botBehind(worker),
 			workThread: (worker) =>
 				this.#workThreads.botOf(worker) && this.#tasks.workThreadOf(worker)?.id,
+			schedules: () => this.#pausedThemselves(),
 			activity: () => this.#activity(),
+			unread: () => this.#unread(),
 			recheckActivity: () => this.#recheckActivity(),
 		});
 		const credentials = () => this.#credentials();
@@ -1681,6 +1696,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
+		kv.delete(READ_POSITION + id);
+		kv.delete(SCHEDULES + id);
 		this.#forgetRequestsOf(id);
 		this.#appAccess.forgetBot(id);
 		this.#appCalls.forgetBot(id);
@@ -2305,6 +2322,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#stopTooDeep(self, order, turn);
 			return { refused: why };
 		}
+		if (this.#stoppedTurns.has(turn.id)) return { refused: TURN_WAS_STOPPED };
 		return this.#deliverAfter(() =>
 			!this.#member(requester) || (draft.bot && !this.#member(draft.bot.id))
 				? { refused: `${order.bot} is no longer on the team.` }
@@ -2321,6 +2339,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#deliverAfter(() => {
 			const requester = this.#member(bot);
 			if (!requester || !chiefOfStaff) return { refused: NOT_A_MEMBER };
+			if (this.#stoppedTurns.has(turn.id)) return { refused: TURN_WAS_STOPPED };
 			return this.ctx.storage.transactionSync(() => {
 				const started = this.#tasks.assign({
 					order: { ...order, bot: WORK_THREAD_NAME },
@@ -2480,6 +2499,94 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (member) this.#timeline.said(member, said);
 	}
 
+	async holdSchedules(bot: string, schedules: SchedulesOfBot): Promise<HeldSchedules> {
+		if (!this.#member(bot)) return "not-a-member";
+		const { kv } = this.ctx.storage;
+		const { ids, pausedThemselves } = schedules;
+		const was = kv.get<SchedulesOfBot>(SCHEDULES + bot);
+		const before = was?.ids.length ?? 0;
+		const all = [...kv.list<SchedulesOfBot>({ prefix: SCHEDULES })];
+		const total = all.reduce((sum, [, held]) => sum + held.ids.length, ids.length - before);
+		if (ids.length > before && total > MAX_SCHEDULES) return "full";
+		if (ids.length) kv.put(SCHEDULES + bot, schedules);
+		else kv.delete(SCHEDULES + bot);
+		const isDeskAsBefore =
+			JSON.stringify(was?.pausedThemselves ?? []) === JSON.stringify(pausedThemselves);
+		if (!isDeskAsBefore) this.#desk.changed();
+		return "held";
+	}
+
+	#pausedThemselves(): DeskSchedule[] {
+		return [...this.ctx.storage.kv.list<SchedulesOfBot>({ prefix: SCHEDULES })].flatMap(
+			([key, { pausedThemselves }]) => {
+				const bot = key.slice(SCHEDULES.length);
+				return this.#member(bot) ? pausedThemselves.map((schedule) => ({ schedule, bot })) : [];
+			},
+		);
+	}
+
+	async #schedulesOf(bot: string): Promise<ScheduleView[] | undefined> {
+		const answered = new AbortController();
+		const { signal } = answered;
+		const tooLate = scheduler
+			.wait(SCHEDULE_LIST_WAIT_MS, { signal })
+			.then(() => undefined)
+			.catch(() => undefined);
+		const asked: Promise<ScheduleView[]> = this.env.BOT.getByName(bot).schedules();
+		const list = asked.catch((error: unknown) => {
+			console.error("A bot's schedules weren't read:", error);
+			return undefined;
+		});
+		return Promise.race([list, tooLate]).finally(() => answered.abort());
+	}
+
+	async schedules(): Promise<TeamSchedules> {
+		const lists = await Promise.all(
+			this.#members().map(async (bot) => ({ bot, listed: await this.#schedulesOf(bot.id) })),
+		);
+		const left = lists.filter(({ bot }) => this.#member(bot.id));
+		return {
+			schedules: left.flatMap(({ bot, listed = [] }) => listed.map((each) => ({ ...each, bot }))),
+			missing: left.flatMap(({ bot, listed }) => (listed ? [] : [bot])),
+		};
+	}
+
+	handedOnIn(bot: string, turn: string): HandedOn {
+		return this.#member(bot) ? this.#tasks.handedOnIn(bot, turn) : { reports: [] };
+	}
+
+	async stopHandedOn(bot: string, turn: string): Promise<string[]> {
+		if (!this.#member(bot)) return [];
+		this.#stoppedTurns.add(turn);
+		return this.#deliverAfter(() => {
+			const { cancelled, reports, withdrawn } = this.ctx.storage.transactionSync(() => {
+				const stopped = this.#tasks.stopHandedOn(bot, turn);
+				return { ...stopped, withdrawn: this.#withdrawApprovalsOf(stopped.cancelled) };
+			});
+			if (cancelled.length) this.#desk.changed();
+			this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+			return reports;
+		});
+	}
+
+	async withdrawRequestsOf(bot: string, turns: string[]): Promise<void> {
+		if (!this.#member(bot)) return;
+		await this.#tellLater();
+		const { kv } = this.ctx.storage;
+		const withdrawn = this.ctx.storage.transactionSync(() => {
+			for (const [key, site] of allUnder<BlockedSite>(kv, "blocked:")) {
+				if (site.bot === bot && turns.includes(site.task) && site.status === "pending") {
+					kv.delete(key);
+				}
+			}
+			return this.#withdrawApprovals(
+				(each) => each.bot === bot && turns.includes(each.turn ?? each.task),
+			);
+		});
+		this.#desk.changed();
+		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+	}
+
 	turnMoved(bot: string, activity: BotActivity): void {
 		if (!this.#member(bot)) return;
 		const { kv } = this.ctx.storage;
@@ -2497,6 +2604,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		kv.put<BotActivity>(ACTIVITY + bot, { ...activity, seen: true });
 		this.#desk.changed();
 		return true;
+	}
+
+	botWrote(bot: string, position: number): void {
+		this.#moveReadPosition(bot, { wrote: position });
+	}
+
+	conversationRead(bot: string, position: number): boolean {
+		return this.#moveReadPosition(bot, { read: position });
+	}
+
+	#moveReadPosition(bot: string, { wrote = 0, read = 0 }: Partial<ReadPosition>): boolean {
+		if (!this.#member(bot)) return false;
+		const { kv } = this.ctx.storage;
+		const was = kv.get<ReadPosition>(READ_POSITION + bot) ?? { wrote: 0, read: 0 };
+		const now = { wrote: Math.max(was.wrote, wrote), read: Math.max(was.read, read) };
+		if (now.wrote === was.wrote && now.read === was.read) return true;
+		kv.put<ReadPosition>(READ_POSITION + bot, now);
+		if (isUnread(now) !== isUnread(was)) this.#desk.changed();
+		return true;
+	}
+
+	#unread(): string[] {
+		return [...this.ctx.storage.kv.list<ReadPosition>({ prefix: READ_POSITION })]
+			.filter(([, position]) => isUnread(position))
+			.map(([key]) => key.slice(READ_POSITION.length))
+			.filter((bot) => this.#member(bot));
 	}
 
 	#activity(): Record<string, BotActivity> {
@@ -2567,10 +2700,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async sayInThread(
 		id: string,
-		{ operation, text }: { operation: string; text: string },
+		{ operation, text, zone }: { operation: string; text: string; zone?: string },
 	): Promise<{ said: ThreadEntry } | ThreadRefused> {
 		if (!text.trim()) return { refused: "Write something to send." };
-		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
+		const said = await this.#postAfter(() =>
+			this.#threads.say(id, "owner", operation, text, { zone: timeZoneNamed(zone) }),
+		);
 		return said ? { said } : { missing: true };
 	}
 
@@ -4878,24 +5013,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#withdrawApprovalsOf(tasks: string[]): ActionApproval[] {
-		const { kv } = this.ctx.storage;
 		return this.ctx.storage.transactionSync(() => {
 			const cancelled = tasks.flatMap((task) => this.#tasks.actionKeys(task));
 			this.#reconnects.drop(
 				({ bot, turn, status }) => status === "waiting" && this.#tasks.isCancelled(bot, turn),
 			);
 			this.#commandWaits.drop(({ bot, turn }) => this.#tasks.isCancelled(bot, turn));
-			return this.#approvals()
-				.filter(
-					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),
-				)
-				.map((each): ActionApproval => {
-					const withdrawn = { ...each, status: "withdrawn" } as const;
-					kv.put(`approval:${each.id}`, withdrawn);
-					kv.put(`tellApproval:${each.id}`, withdrawn);
-					return withdrawn;
-				});
+			return this.#withdrawApprovals((each) => cancelled.includes(each.task));
 		});
+	}
+
+	#withdrawApprovals(isEnded: (approval: ActionApproval) => boolean): ActionApproval[] {
+		const { kv } = this.ctx.storage;
+		return this.#approvals()
+			.filter((each) => ["pending", "approved"].includes(each.status) && isEnded(each))
+			.map((each): ActionApproval => {
+				const withdrawn = { ...each, status: "withdrawn" } as const;
+				kv.put(`approval:${each.id}`, withdrawn);
+				kv.put(`tellApproval:${each.id}`, withdrawn);
+				return withdrawn;
+			});
 	}
 
 	evict(): void {

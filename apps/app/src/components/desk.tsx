@@ -14,6 +14,11 @@ import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { PushApprovalRequest, UncertainPushRequest } from "#/components/push-requests.tsx";
 import {
+	PausedScheduleCard,
+	type ScheduleDoors,
+	type TeamSchedule,
+} from "#/components/schedules.tsx";
+import {
 	type PrivateCodeAtRisk,
 	type SiteRequestState,
 	SITE_SET_CHOICES,
@@ -31,6 +36,7 @@ import type {
 } from "#/lib/apps.ts";
 import { cn } from "#/lib/cn.ts";
 import type { PushApproval, UncertainPush } from "#/lib/pushes.ts";
+import { FAILURES_SPELLED } from "#/lib/schedule-words.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import { minutesInWords } from "#/lib/work-threads.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
@@ -58,6 +64,14 @@ interface Base {
 	answered?: DeskAnswer;
 }
 
+interface PausedOnDesk {
+	kind: "schedule";
+	schedule: TeamSchedule;
+	since: string;
+	now: number;
+	doors: ScheduleDoors<TeamSchedule>;
+}
+
 export type DeskRequest = Base &
 	(
 		| { kind: "approval"; approval: ApprovalState }
@@ -68,6 +82,7 @@ export type DeskRequest = Base &
 		| { kind: "push"; approval: PushApproval; app: ShownApp }
 		| { kind: "push-uncertain"; uncertain: UncertainPush; app: ShownApp }
 		| { kind: "reconnect"; reconnect: ReconnectRequestState }
+		| PausedOnDesk
 	);
 
 export type DeskDecision =
@@ -110,6 +125,8 @@ function allowed(request: DeskRequest) {
 			return request.approval.status === "used" || request.approval.status === "approved";
 		case "site":
 			return request.site.status === "allowed";
+		case "schedule":
+			return true;
 		case "reconnect":
 			return request.reconnect.status === "reconnected";
 		case "uncertain":
@@ -117,6 +134,27 @@ function allowed(request: DeskRequest) {
 		case "push-uncertain":
 			return request.uncertain.status === "once";
 	}
+}
+
+function standing(request: DeskRequest) {
+	const { answered, waited } = request;
+	if (request.kind === "schedule") {
+		return answered ? `Settled ${whereOf(request)} · ${answered.at}` : `Paused ${request.since}`;
+	}
+	return answered
+		? `Answered ${whereOf(request)} · ${answered.at}`
+		: `Waiting ${minutesInWords(waited)}`;
+}
+
+function waitingInWords(waiting: readonly DeskRequest[]) {
+	const paused = waiting.filter(({ kind }) => kind === "schedule").length;
+	const asked = waiting.length - paused;
+	const pausedThemselves = `${plural(paused, "schedule")} paused ${paused === 1 ? "itself" : "themselves"}`;
+	if (asked === 0) return `${pausedThemselves} after ${FAILURES_SPELLED} failed runs.`;
+	const waits = `${plural(asked, "request")} from your bots ${asked === 1 ? "is" : "are"} waiting for you`;
+	return paused === 0
+		? `${waits}. Nothing runs until you answer.`
+		: `${waits}, and ${pausedThemselves}.`;
 }
 
 function OpenWhereAsked({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
@@ -229,6 +267,16 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 			/>
 		);
 	}
+	if (request.kind === "schedule") {
+		return (
+			<PausedScheduleCard
+				schedule={request.schedule}
+				settled={request.answered?.label}
+				now={request.now}
+				doors={request.doors}
+			/>
+		);
+	}
 	return (
 		<UncertainCard
 			action={request.uncertain}
@@ -238,7 +286,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 }
 
 function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
-	const { answered, bot, task } = request;
+	const { bot, task } = request;
 	return (
 		<li className="flex flex-col gap-3" aria-label={`${bot.name}, for “${task}”`}>
 			<div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
@@ -249,11 +297,7 @@ function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHand
 					</h3>
 					<p className="flex flex-wrap gap-x-3 text-caption text-ink/70">
 						<span className="min-w-0 wrap-anywhere">{bot.name}</span>
-						<span className="tabular-nums">
-							{answered
-								? `Answered ${whereOf(request)} · ${answered.at}`
-								: `Waiting ${minutesInWords(request.waited)}`}
-						</span>
+						<span className="tabular-nums">{standing(request)}</span>
 					</p>
 				</div>
 				<span className="min-w-0 max-sm:col-start-2">
@@ -286,9 +330,7 @@ function AnsweredLine({ request, handlers }: { request: DeskRequest; handlers: D
 					{answered.label}
 					<span className="text-ink/70"> for “{request.task}”</span>
 				</p>
-				<p className="text-caption text-ink/70 tabular-nums">
-					Answered {whereOf(request)} · {answered.at}
-				</p>
+				<p className="text-caption text-ink/70 tabular-nums">{standing(request)}</p>
 				<span className="pt-1">
 					<OpenWhereAsked request={request} handlers={handlers} />
 				</span>
@@ -348,15 +390,15 @@ export function Desk({
 	useLostRaceToasts(requests);
 	const shown = requests.filter((request) => seen.has(request.id));
 	const answered = requests.filter((request) => !seen.has(request.id) && request.answered);
-	const waiting = shown.filter((request) => !request.answered).length;
+	const waiting = shown.filter((request) => !request.answered);
 	const oldest = [...shown].sort((a, b) => b.waited - a.waited);
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
 			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-8">
 				<PageHeader title="Desk" live>
-					{waiting === 0
+					{waiting.length === 0
 						? requests.length > 0 && "Nothing is waiting for you."
-						: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
+						: waitingInWords(waiting)}
 				</PageHeader>
 				{requests.length === 0 && (
 					<EmptyPane art={<ClearedCards />} title="You’re all caught up">
@@ -365,7 +407,14 @@ export function Desk({
 					</EmptyPane>
 				)}
 				{oldest.length > 0 && (
-					<ul aria-label="Requests" className="flex flex-col gap-8">
+					<ul
+						aria-label={
+							oldest.some(({ kind }) => kind === "schedule")
+								? "Requests and paused schedules"
+								: "Requests"
+						}
+						className="flex flex-col gap-8"
+					>
 						{oldest.map((request) => (
 							<Entry key={request.id} request={request} handlers={handlers} />
 						))}

@@ -25,6 +25,7 @@ function sourceShown(
 			when: at,
 			...(exchange ? { exchange } : {}),
 			...(via ? { via } : {}),
+			...(source.scheduled && { scheduled: true }),
 		};
 	}
 	const { turnId: _, at: __, ...untrusted } = source;

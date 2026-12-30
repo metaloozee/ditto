@@ -16,6 +16,7 @@ import { MemoryReceipt, ProfileCaption } from "#/components/memory-share.tsx";
 import { InterruptionCard, SteeredBubble } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { PullRequestLinks, WorkflowPushRefused } from "#/components/push-requests.tsx";
+import { ScheduledRunCard } from "#/components/scheduled-run.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
 import type { AppUse } from "#/lib/apps.ts";
@@ -85,6 +86,7 @@ export function ExchangeAfter({
 	onViewProfile,
 	access,
 	botPair,
+	schedule,
 	link,
 	onRetry,
 	onResume,
@@ -104,6 +106,10 @@ export function ExchangeAfter({
 	onViewProfile: (followed: Followed) => void;
 	access: ModelAccess;
 	botPair: Pair | undefined;
+	schedule?: Pick<
+		ComponentProps<typeof ScheduledRunCard>,
+		"stillThere" | "isNewestPaused" | "doors" | "now"
+	>;
 	link: ReplyLink;
 	onRetry: () => void;
 	onResume: (pair: Pair) => void;
@@ -156,15 +162,45 @@ export function ExchangeAfter({
 	].sort((a, b) => a.at - b.at);
 	const running = exchange.status === "running";
 	const said = running ? reply.slice(0, exchange.aside) : reply;
+	const run = schedule && (exchange.schedule ?? exchange.reportsOnSchedule);
+	const ownerAt = asked.findIndex((each) => "isFromOwner" in each);
+	const inCard = !run ? 0 : ownerAt === -1 ? asked.length : ownerAt + 1;
+	const isAllInCard = run !== undefined && ownerAt === -1;
 	const pieces = asked.map((each, index) => ({
 		asked: each,
-		text: ("isFromOwner" in each ? said : reply).slice(asked[index - 1]?.at ?? 0, each.at),
+		text:
+			index < inCard
+				? ""
+				: ("isFromOwner" in each ? said : reply).slice(asked[index - 1]?.at ?? 0, each.at),
 	}));
 	const rest = said.slice(asked.at(-1)?.at ?? 0);
 	const inUse = running && exchange.apps?.filter(({ phase }) => phase === "working").at(-1);
 	const used = exchange.apps?.filter(({ phase }) => !running || phase !== "working");
+	const files = <PublishedFiles files={publications} />;
+	const connection = cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />;
+	const status = {
+		running: isWorking(exchange),
+		work: cut ? false : exchange.isAwaitingCommand ? "computer" : exchange.work,
+		use: inUse ? appUseOf(inUse, running) : undefined,
+	} as const;
+	const hasFailed = exchange.status === "failed";
 	return (
 		<>
+			{run && (
+				<ScheduledRunCard
+					run={run}
+					isReport={!exchange.schedule}
+					reply={isAllInCard ? said : said.slice(0, asked[ownerAt]?.at)}
+					{...status}
+					running={isAllInCard && status.running}
+					failure={isAllInCard && hasFailed ? ended : undefined}
+					{...schedule}
+				>
+					{isAllInCard && ended && !hasFailed && <ReplyEnded>{ended}</ReplyEnded>}
+					{isAllInCard && connection}
+					{files}
+				</ScheduledRunCard>
+			)}
 			{used?.map((use) => (
 				<AppUseChip
 					key={use.phase === "earlier" ? `${use.connection} ${use.at}` : use.connection}
@@ -183,15 +219,10 @@ export function ExchangeAfter({
 					{piece.asked.card()}
 				</Fragment>
 			))}
-			{(rest || ended || isWorking(exchange)) && (
-				<ReplyBubble
-					text={rest}
-					running={isWorking(exchange)}
-					work={cut ? false : exchange.isAwaitingCommand ? "computer" : exchange.work}
-					use={inUse ? appUseOf(inUse, running) : undefined}
-				>
+			{!isAllInCard && (rest || ended || status.running) && (
+				<ReplyBubble text={rest} {...status}>
 					{ended && <ReplyEnded>{ended}</ReplyEnded>}
-					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
+					{connection}
 				</ReplyBubble>
 			)}
 			{exchange.missingApp && done && (
@@ -203,7 +234,7 @@ export function ExchangeAfter({
 				/>
 			)}
 			<PullRequestLinks pulls={exchange.pullRequests} />
-			<PublishedFiles files={publications} />
+			{!run && files}
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
 			{done &&
 				exchange.followed?.map((followed) => (

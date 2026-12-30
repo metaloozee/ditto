@@ -4,14 +4,17 @@ import { UncertainAppRequest } from "#/components/app-requests.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
 import { UncertainPushRequest } from "#/components/push-requests.tsx";
+import type { TeamSchedule } from "#/components/schedules.tsx";
 import { UncertainCard } from "#/components/tasks.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
+import { useDeskSchedules } from "#/hooks/use-schedules.tsx";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
 import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
+import { momentInWords } from "#/lib/schedule-words.ts";
 import {
 	changeSiteRequest,
 	readPastedList,
@@ -32,6 +35,7 @@ import type {
 	BlockedSite,
 	BotActivity,
 	DeskAction,
+	DeskSchedule,
 	Member,
 	ReconnectRequest,
 	SiteAnswer,
@@ -85,6 +89,8 @@ function uncertainLabel({ status }: UncertainAction) {
 	if (status === "turn-over" || status === "access-ended") return "Not tried again";
 	return status === "once" || status === "declined" ? TRIED[status] : "Expired";
 }
+
+const pausedAt = ({ paused, createdAt }: TeamSchedule) => paused?.at ?? createdAt;
 
 const minutes = (from: string, to: number) =>
 	Math.max(0, Math.floor((to - Date.parse(from)) / 60_000));
@@ -142,6 +148,8 @@ export function useDesk({
 }): {
 	link: DeskLink;
 	activity: Readonly<Record<string, BotActivity>>;
+	unread: readonly string[];
+	pausedSchedules: readonly DeskSchedule[];
 	waiting: string[];
 	main: ReactNode;
 	close: () => void;
@@ -154,6 +162,8 @@ export function useDesk({
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [activity, setActivity] = useState<Readonly<Record<string, BotActivity>>>({});
+	const [unread, setUnread] = useState<readonly string[]>([]);
+	const [pausedSchedules, setPausedSchedules] = useState<readonly DeskSchedule[]>([]);
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
@@ -179,6 +189,8 @@ export function useDesk({
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 				setOutsideTasks(frame.actions);
 				if (frame.activity) setActivity(frame.activity);
+				if (frame.unread) setUnread(frame.unread);
+				if (frame.schedules) setPausedSchedules(frame.schedules);
 			}),
 		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepReconnects, keepTasks],
 	);
@@ -299,7 +311,38 @@ export function useDesk({
 			...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
 		}),
 	);
-	const requests = [
+	const schedules = useDeskSchedules({
+		workspaceId,
+		open,
+		paused: pausedSchedules,
+		nameOf: (id) => bot(id).name,
+	});
+	const scheduleEntry = (schedule: TeamSchedule) => ({
+		id: schedule.id,
+		bot: { id: schedule.bot.id, ...bot(schedule.bot.id) },
+		task: schedule.what,
+		waited: minutes(pausedAt(schedule), now),
+		kind: "schedule" as const,
+		schedule,
+		since: momentInWords(pausedAt(schedule), schedule.zone, schedules.now),
+		now: schedules.now,
+		doors: schedules.doors,
+	});
+	const scheduleEntries = [
+		...schedules.waiting.map((schedule) => scheduleEntry(schedule)),
+		...schedules.settledHere.map(({ schedule, settled, at }) => ({
+			...scheduleEntry(schedule),
+			answered: {
+				label:
+					settled !== "deleted" && settled.next
+						? `Resumed. The next run is ${momentInWords(settled.next, settled.zone, schedules.now)}.`
+						: "Deleted",
+				where: "desk",
+				at: sentAt(at).time,
+			},
+		})),
+	].sort((a, b) => pausedAt(a.schedule).localeCompare(pausedAt(b.schedule)));
+	const requests: DeskRequest[] = [
 		...approvalRequests,
 		...siteEntries,
 		...reconnectEntries,
@@ -308,6 +351,7 @@ export function useDesk({
 			.filter(({ isOver }) => !isOver)
 			.map((each) => uncertainEntry(each, uncertainOutsideTask(each)))
 			.filter(needsAnAnswer),
+		...scheduleEntries,
 	];
 
 	const settleOutsideTask = async (
@@ -387,38 +431,47 @@ export function useDesk({
 		return settled.refused;
 	};
 
-	const unanswered = requests.filter((request) => !request.answered);
+	const unanswered = requests.filter((request) => !request.answered && request.kind !== "schedule");
 	return {
 		activity,
+		unread,
+		pausedSchedules,
 		waiting: unanswered.flatMap(({ bot, conversation }) => [bot.id, conversation?.id ?? bot.id]),
 		link: {
 			pending: unanswered.length,
+			paused: schedules.waiting.length,
 			open,
-			onOpen: () => setOpen(true),
+			onOpen: () => {
+				if (!open) schedules.forgetSettled();
+				setOpen(true);
+			},
 		},
 		main: open ? (
-			<Desk
-				requests={requests}
-				onAnswer={answer}
-				onReadList={async (text, id) => {
-					const site = siteRequests[id];
-					return site ? readPastedList(workspaceId, site, text) : "This request is gone";
-				}}
-				onReadPrivateCode={(askedBy) => readPrivateCodeAtRisk(workspaceId, askedBy)}
-				onOpenConversation={(id) => {
-					setOpen(false);
-					onOpenConversation(id);
-				}}
-				onOpenWorkThread={(id) => {
-					const asked = requests.find(({ workThread }) => workThread === id);
-					if (asked) onOpenWorkThread(id, asked.bot.id);
-				}}
-				onOpenApps={(id) => {
-					setOpen(false);
-					onOpenConversation(id);
-					onOpenApps(id);
-				}}
-			/>
+			<>
+				<Desk
+					requests={requests}
+					onAnswer={answer}
+					onReadList={async (text, id) => {
+						const site = siteRequests[id];
+						return site ? readPastedList(workspaceId, site, text) : "This request is gone";
+					}}
+					onReadPrivateCode={(askedBy) => readPrivateCodeAtRisk(workspaceId, askedBy)}
+					onOpenConversation={(id) => {
+						setOpen(false);
+						onOpenConversation(id);
+					}}
+					onOpenWorkThread={(id) => {
+						const asked = requests.find(({ workThread }) => workThread === id);
+						if (asked) onOpenWorkThread(id, asked.bot.id);
+					}}
+					onOpenApps={(id) => {
+						setOpen(false);
+						onOpenConversation(id);
+						onOpenApps(id);
+					}}
+				/>
+				{schedules.sheets}
+			</>
 		) : undefined,
 		close: () => setOpen(false),
 		uncertainCard: (id) => {

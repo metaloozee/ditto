@@ -9,10 +9,20 @@ import {
 	MESSAGE_LENGTH,
 	type MemoryMatch,
 	type Queued,
+	type EditRefusal,
+	type ScheduleChange,
+	type ScheduleView,
 	type Untrusted,
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
+import {
+	NOT_A_TIME_TO_RUN,
+	RUN_HAS_BEGUN,
+	SCHEDULED_WORK_LENGTH,
+	STOPS_RUN,
+} from "./schedule-rules.ts";
+import { scheduleEditSchema } from "./schedules-api.ts";
 import type { HoldPoint } from "./test-stage.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
@@ -22,7 +32,11 @@ const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
-const messageSchema = z.object({ message: z.string(), key: z.optional(z.unknown()) });
+const messageSchema = z.object({
+	message: z.string(),
+	key: z.optional(z.unknown()),
+	zone: z.optional(z.unknown()),
+});
 export const discardSchema = z.object({ ids: z.array(z.string()) });
 const faultsSchema = z.object({
 	alarms: z.optional(z.number()),
@@ -34,8 +48,16 @@ const faultsSchema = z.object({
 });
 const pauseSchema = z.object({ ms: z.number() });
 const holdSchema = z.object({ hold: z.boolean() });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
+const scheduleDueSchema = z.object({
+	at: z.optional(z.string()),
+	alarmOnly: z.optional(z.boolean()),
+});
+const HOLD_POINT =
+	/^\/__test\/(thread-start|carry-on|grant|at-limit|finish|schedule-list|tell-wrote|tell-schedules)$/;
+const SCHEDULE = /^\/schedules\/([a-z0-9-]+)(\/pause|\/resume|\/run)?$/;
+const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
+const ZONE_LIMIT = 64;
 
 const QUERY_LIMIT = 500;
 
@@ -43,6 +65,20 @@ const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
 	busy: { status: 409, error: "The bot is reading a pasted list. Try again once it ends." },
 } as const;
+
+const UNCHANGED_SCHEDULE = {
+	over: "It has no run left to pause. Delete it to take it off the list.",
+	passed: "Its time passed while it was paused. Edit it to choose a later one.",
+	going: "Its last run isn’t over yet, so no other one started.",
+} as const;
+
+const UNSAVED_EDIT: Record<EditRefusal, string> = {
+	...NOT_A_TIME_TO_RUN,
+	words: `Say what the bot should do, in ${SCHEDULED_WORK_LENGTH.toLocaleString("en-US")} characters or fewer.`,
+	zone: "Choose a time zone.",
+	rule: "Choose the days and times it runs.",
+	over: "Its run has already begun, so it can’t be changed.",
+};
 
 export const noSuchBot = () => Response.json({ error: "No such bot" }, { status: 404 });
 
@@ -144,11 +180,70 @@ export async function conversationRoute(
 	return Response.json(history, { headers: { "cache-control": "no-store" } });
 }
 
-export function messageIn(sent: unknown): { message: string; key: string | undefined } | undefined {
-	const { message, key } = messageSchema.safeParse(sent).data ?? {};
+const zoneIn = (sent: unknown): string | undefined =>
+	typeof sent === "string" ? sent.slice(0, ZONE_LIMIT) : undefined;
+
+export function messageIn(
+	sent: unknown,
+): { message: string; key: string | undefined; zone: string | undefined } | undefined {
+	const { message, key, zone } = messageSchema.safeParse(sent).data ?? {};
 	const text = message?.trim();
 	if (!message || !text || message.length > MESSAGE_LENGTH) return undefined;
-	return { message: text, key: typeof key === "string" ? key.slice(0, KEY_LIMIT) : undefined };
+	return {
+		message: text,
+		key: typeof key === "string" ? key.slice(0, KEY_LIMIT) : undefined,
+		zone: zoneIn(zone),
+	};
+}
+
+async function schedulesRoute(
+	request: Request,
+	{ accountId }: Admitted,
+	bot: ReturnType<typeof env.BOT.getByName>,
+	path = "",
+): Promise<Response | undefined> {
+	const { method } = request;
+	if (path === "/schedules" && method === "GET") {
+		const schedules: ScheduleView[] = await bot.schedules();
+		return Response.json({ schedules }, { headers: { "cache-control": "no-store" } });
+	}
+	const [, id, action] = SCHEDULE.exec(path) ?? [];
+	const isEdit = !action && method === "PUT";
+	if (!id || (!isEdit && method !== (action ? "POST" : "DELETE"))) return undefined;
+	const noSuchSchedule = () => Response.json({ error: "No such schedule" }, { status: 404 });
+	if (isEdit) {
+		const sent = scheduleEditSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const edited: Awaited<ReturnType<BotRpc["editSchedule"]>> = await bot.editSchedule(
+			accountId,
+			id,
+			sent.data,
+		);
+		if (!edited) return noSuchSchedule();
+		return "refused" in edited
+			? Response.json({ error: UNSAVED_EDIT[edited.refused] }, { status: 409 })
+			: Response.json(edited.changed);
+	}
+	if (!action) {
+		const stopsRun = new URL(request.url).searchParams.has(STOPS_RUN);
+		const answer: Awaited<ReturnType<BotRpc["deleteSchedule"]>> = await bot.deleteSchedule(id, {
+			stopsRun,
+		});
+		if (!answer) return noSuchSchedule();
+		return answer === "deleted"
+			? new Response(null, { status: 204 })
+			: Response.json({ error: RUN_HAS_BEGUN }, { status: 409 });
+	}
+	const answer: ScheduleChange<keyof typeof UNCHANGED_SCHEDULE> | null =
+		action === "/pause"
+			? await bot.pauseSchedule(id)
+			: action === "/run"
+				? await bot.runSchedule(accountId, id)
+				: await bot.resumeSchedule(accountId, id);
+	if (!answer) return noSuchSchedule();
+	return "refused" in answer
+		? Response.json({ error: UNCHANGED_SCHEDULE[answer.refused] }, { status: 409 })
+		: Response.json(answer.changed);
 }
 
 export async function botRoute(
@@ -179,6 +274,7 @@ export async function botRoute(
 			said.key,
 			steer,
 			takes,
+			said.zone,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
@@ -191,6 +287,8 @@ export async function botRoute(
 	}
 	const toConversation = await conversationRoute(request, admitted, bot, path);
 	if (toConversation) return toConversation;
+	const toSchedules = await schedulesRoute(request, admitted, bot, path);
+	if (toSchedules) return toSchedules;
 	if (path === "/turns" && method === "GET") {
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
@@ -334,6 +432,16 @@ export async function botRoute(
 	if (env.TEST_HOOKS === "on" && path === "/__test/carry-ons" && method === "GET") {
 		const waiting: number = await bot.carryOnsWaiting();
 		return Response.json({ waiting });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/schedules" && method === "GET") {
+		return Response.json(await bot.schedulesKept());
+	}
+	const due = SCHEDULE_DUE.exec(path ?? "")?.[1];
+	if (env.TEST_HOOKS === "on" && due && method === "POST") {
+		const sent = scheduleDueSchema.safeParse(await request.json().catch(() => ({})));
+		if (!sent.success) return malformed();
+		const made: boolean = await bot.makeScheduleDue(admitted.accountId, due, sent.data);
+		return new Response(null, { status: made ? 204 : 404 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/fail-next" && method === "PUT") {
 		const sent = faultsSchema.safeParse(await request.json().catch(() => null));

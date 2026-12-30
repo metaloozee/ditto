@@ -16,8 +16,11 @@ import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
 import { oneOf, PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { IdleBotsSection, lastTidiedOf } from "#/components/idle-bots.tsx";
 import { ModelConnections } from "#/components/model-connections.tsx";
+import { PageHeader } from "#/components/page-header.tsx";
+import { AllSchedules } from "#/components/schedules.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
+import { useTeamSchedules } from "#/hooks/use-schedules.tsx";
 import { actionRules, addActionRule, removeActionRule } from "#/lib/action-rules-api.ts";
 import {
 	allowSite,
@@ -121,6 +124,7 @@ function Settings() {
 		everyMs: SITES_POLL_MS,
 		subject: workspaceId,
 	});
+	const schedules = useTeamSchedules(workspaceId, section === "schedules");
 	async function thenReadSites(change: Promise<string | undefined>) {
 		const refused = await change;
 		await readSites();
@@ -288,6 +292,19 @@ function Settings() {
 						onRemoveSet={(id) => thenReadSites(removeSiteSet(workspaceId, id))}
 						onLeaveEverySite={() => thenReadSites(leaveEverySite(workspaceId))}
 					/>
+				),
+				schedules: (
+					<>
+						<PageHeader title="Schedules" />
+						<AllSchedules
+							read={schedules.read}
+							doors={schedules.doors}
+							onRetry={schedules.retry}
+							here={schedules.here}
+							now={schedules.now}
+						/>
+						{schedules.sheets}
+					</>
 				),
 			}}
 		/>

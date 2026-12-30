@@ -12,7 +12,15 @@ import { type TeamBot, WorkspaceFailed, WorkspaceView } from "#/components/works
 import type { Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
-import { ACTIVITY, FULL_TEAM, LAUNCH, MockScreen, PRICING, sampleTabs } from "./-sample.tsx";
+import {
+	ACTIVITY,
+	FULL_TEAM,
+	LAUNCH,
+	MockScreen,
+	PRICING,
+	sampleTabs,
+	UNREAD,
+} from "./-sample.tsx";
 
 const STATES = [
 	"opened",
@@ -166,6 +174,7 @@ function Home({ state }: { state: State }) {
 					? { ...ACTIVITY, [workspace.chiefOfStaff.id]: ACTIVITY.ditto ?? { state: "working" } }
 					: undefined
 			}
+			unread={isBusy ? UNREAD : undefined}
 			threads={{
 				list: isBusy ? [LAUNCH, PRICING] : [],
 				active: thread,
