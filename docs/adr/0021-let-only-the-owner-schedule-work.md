@@ -23,7 +23,7 @@ A schedule starts a turn when the owner isn't there, possibly for months. Bots r
 ## Consequences
 
 - A paused schedule keeps its place among the 20 a workspace may have, so resuming one is never refused for want of a place. A forgotten one takes a place until the owner deletes it.
-- A page read in the owner's own turn could still try to talk the bot into a schedule. The bot therefore repeats the rule, the next run and the time zone in its reply, each result says that it came from a schedule and how to stop it, and Settings lists them all.
+- A page read in the owner's own turn could still try to talk the bot into a schedule. The bot therefore repeats the rule, the next run and the time zone in its reply, each result shows on a card that names the schedule and has its buttons, and Settings lists them all.
 - The hour between two planned runs is counted from their planned times, so a run that starts late can come just before the next. Counting from the start would make an hourly schedule lose a run each time one begins a minute late.
 - Work that needs an approval at night waits until the owner is back, and later runs are skipped until then.
 - Results show in Ditto only, with an unread mark. A reminder is missed if the owner doesn't open Ditto.

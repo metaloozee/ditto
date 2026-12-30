@@ -167,7 +167,8 @@ function threadPrompt(id: string, message: string, thread: NonNullable<Turn["thr
 	].join("\n\n");
 }
 
-const HOW_TO_STOP = "End your reply by saying that they can stop it by asking you to cancel it.";
+const SHOWN_ON_THE_CARD =
+	"The card your reply shows on says that this is scheduled, when it runs and how to stop it, so leave that out.";
 
 function schedulePrompt(turn: Turn, schedule: TurnSchedule): string {
 	const { id, message, read, appsRead } = turn;
@@ -190,8 +191,7 @@ function schedulePrompt(turn: Turn, schedule: TurnSchedule): string {
 					`They changed this schedule since: it now runs ${timeTheySet}. Go by what is above, not by what was said about it earlier in this conversation.`,
 				]
 			: []),
-		"Do it now. Start your reply by saying that this is what they scheduled. For a reminder, just remind them. If it couldn't be done, say so and why.",
-		...(rule ? [HOW_TO_STOP] : []),
+		`Do it now. For a reminder, just remind them. If it couldn't be done, say so and why. ${SHOWN_ON_THE_CARD}`,
 	].join("\n\n");
 }
 
@@ -241,8 +241,7 @@ export function openingPrompt(turn: Turn): string {
 	const { rule, zone, due } = reportsOnSchedule;
 	return [
 		promptFor(own),
-		`The owner didn't ask for this just now. It comes from work they scheduled, ${rule ? `which repeats ${rule} (${zone})` : `which was due on ${timeIn(zone, due)}`}. Say so when you tell them how it came out.`,
-		...(rule ? [HOW_TO_STOP] : []),
+		`The owner didn't ask for this just now. It comes from work they scheduled, ${rule ? `which repeats ${rule} (${zone})` : `which was due on ${timeIn(zone, due)}`}. ${SHOWN_ON_THE_CARD}`,
 	].join("\n\n");
 }
 

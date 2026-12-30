@@ -503,7 +503,7 @@ describe("work that repeats", () => {
 		expect(await runs(signedIn)).toHaveLength(1);
 	}, 90_000);
 
-	it("gives each result its rule and tells the bot how the owner stops it", async () => {
+	it("gives each result its rule, and leaves saying it and how to stop to the card", async () => {
 		const signedIn = await setUp();
 		const { id } = await repeated(signedIn);
 		for (const text of ["First.", "Second."]) {
@@ -520,7 +520,7 @@ describe("work that repeats", () => {
 		for (const run of all) {
 			expect(run.schedule).toMatchObject({ id, zone: ZONE, rule: EVERY_WEEKDAY_IN_WORDS });
 		}
-		expect(await lastAsked(signedIn)).toContain("they can stop it by asking you to cancel it");
+		expect(await lastAsked(signedIn)).toContain("how to stop it, so leave that out");
 	}, 60_000);
 
 	it("skips a run while the last waits for the owner, and asks again for what was allowed once", async () => {
