@@ -1440,7 +1440,7 @@ describe("the schedules preview", () => {
 
 		for (const state of ["unread, bots closed", "unread, bots closed, collapsed"]) {
 			const closed = await preview(state);
-			await closed.getByRole("button", { name: /New messages$/, expanded: false }).waitFor();
+			await closed.getByRole("button", { name: /^Bots New messages$/, expanded: false }).waitFor();
 			await closed.getByTitle("New messages").first().waitFor();
 		}
 		const read = await preview("all read");

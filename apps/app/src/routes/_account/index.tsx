@@ -841,6 +841,7 @@ function Home() {
 	const isCoveredByWorkThread = workThreads.opened !== undefined && !docked;
 	const isRead =
 		isVisible && ready && !page && !desk.link.open && !threads.thread && !isCoveredByWorkThread;
+	const unread = desk.unread.filter((bot) => !isRead || bot !== botId);
 	const latest = desk.activity[botId];
 	const shownUpTo = session?.botWroteAt ?? 0;
 	const isUnread = shownUpTo > 0 && desk.unread.includes(botId);
@@ -1672,8 +1673,11 @@ function Home() {
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
-			activity={shownActivity(desk.activity, desk.waiting, isRead ? botId : undefined)}
-			unread={desk.unread.filter((bot) => !isRead || bot !== botId)}
+			activity={shownActivity(desk.activity, desk.waiting, {
+				open: isRead ? botId : undefined,
+				unread,
+			})}
+			unread={unread}
 			onSelectBot={(id) => show({ bot: id })}
 			onApproachBot={openConversation}
 			threads={threads.links}

@@ -929,7 +929,7 @@ function FaceRow({
 					</span>
 				)}
 			</span>
-			{activity && <StateIcon state={activity.state} />}
+			{activity?.state && <StateIcon state={activity.state} />}
 		</>
 	);
 }
@@ -1079,7 +1079,9 @@ function SidebarSection({
 					data-on-rail
 					className="mx-2 mt-1 hidden w-full self-start border-t border-ink/12 group-data-[collapsible=icon]:block"
 				/>
-				<span>{label}</span>
+				<span data-on-rail className="group-data-[collapsible=icon]:sr-only">
+					{label}
+				</span>
 				<HugeiconsIcon
 					icon={ArrowDown01Icon}
 					aria-hidden

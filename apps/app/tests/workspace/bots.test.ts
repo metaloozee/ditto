@@ -381,7 +381,7 @@ describe("which bots wrote while the owner was away (#215)", () => {
 		await marked(there.page).waitFor();
 		await here.reload();
 		expect(here.unread()).toEqual([writer]);
-		await marked(here.page).waitFor();
+		await marked(here.page).filter({ hasText: "Go on." }).waitFor();
 
 		await there.openWriter();
 		await messages(there.page).getByText("The draft is ready.").waitFor();

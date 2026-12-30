@@ -31,6 +31,13 @@ describe("what the sidebar says a bot is doing", () => {
 		expect(shownActivity({ writer: activity }, [])).toEqual({});
 	});
 
+	it("says what an unread bot wrote about, with no state once its turn is over", () => {
+		const activity = { writer: latest("completed"), analyst: latest("completed") };
+		expect(shownActivity(activity, [], { unread: ["writer"] })).toEqual({
+			writer: { about: "Ship the launch post" },
+		});
+	});
+
 	it("puts a waiting request before the turn that asked, and shows one with no turn", () => {
 		expect(shownActivity({ writer: latest("paused") }, ["writer", "analyst"])).toEqual({
 			writer: { state: "waiting", about: "Ship the launch post" },
@@ -39,8 +46,8 @@ describe("what the sidebar says a bot is doing", () => {
 	});
 
 	it("doesn't call the open conversation failed, but still says it is working", () => {
-		expect(shownActivity({ writer: latest("failed") }, [], "writer")).toEqual({});
-		expect(shownActivity({ writer: latest("running") }, [], "writer")).toMatchObject({
+		expect(shownActivity({ writer: latest("failed") }, [], { open: "writer" })).toEqual({});
+		expect(shownActivity({ writer: latest("running") }, [], { open: "writer" })).toMatchObject({
 			writer: { state: "working" },
 		});
 	});

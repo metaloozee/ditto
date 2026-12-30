@@ -13,7 +13,7 @@ export const activitySchema: z.ZodMiniType<BotActivity> = z.object({
 export type BotState = "waiting" | "failed" | "working" | "paused";
 
 export interface ShownActivity {
-	state: BotState;
+	state?: BotState;
 	about?: string;
 }
 
@@ -34,13 +34,13 @@ export const isUnseen = (activity: BotActivity | undefined): activity is BotActi
 export function shownActivity(
 	activity: Readonly<Record<string, BotActivity>>,
 	waiting: readonly string[],
-	open?: string,
+	{ open, unread = [] }: { open?: string; unread?: readonly string[] } = {},
 ): Record<string, ShownActivity> {
 	const shown: Record<string, ShownActivity> = {};
 	for (const [bot, latest] of Object.entries(activity)) {
-		const state = stateOf(latest);
-		if (!state || (bot === open && isUnseen(latest))) continue;
-		shown[bot] = { state, about: latest.subject };
+		const state = bot === open && isUnseen(latest) ? undefined : stateOf(latest);
+		if (!state && !unread.includes(bot)) continue;
+		shown[bot] = { ...(state && { state }), about: latest.subject };
 	}
 	for (const bot of waiting) shown[bot] = { ...shown[bot], state: "waiting" };
 	return shown;
