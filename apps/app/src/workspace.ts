@@ -198,6 +198,7 @@ import type {
 	BotActivity,
 	HandedOn,
 	HeldSchedules,
+	ReadPosition,
 	UnfinishedTask,
 	Verdict,
 	WorkThreadOrder,
@@ -218,7 +219,9 @@ const FILES_KEPT = "filesBackup:";
 const FILES_UNSAVED = "filesUnsaved";
 const DELETED = "deletedBot:";
 const ACTIVITY = "activity:";
+const READ_POSITION = "readPosition:";
 const SCHEDULES = "schedules:";
+const isUnread = ({ wrote, read }: ReadPosition) => wrote > read;
 const hasEnded = ({ status }: BotActivity) =>
 	status === "completed" || status === "failed" || status === "stopped";
 const REMOVE_FOLDER_MS = 30_000;
@@ -1336,6 +1339,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			workThread: (worker) =>
 				this.#workThreads.botOf(worker) && this.#tasks.workThreadOf(worker)?.id,
 			activity: () => this.#activity(),
+			unread: () => this.#unread(),
 			recheckActivity: () => this.#recheckActivity(),
 		});
 		const credentials = () => this.#credentials();
@@ -1688,6 +1692,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
+		kv.delete(READ_POSITION + id);
 		kv.delete(SCHEDULES + id);
 		this.#forgetRequestsOf(id);
 		this.#appAccess.forgetBot(id);
@@ -2547,6 +2552,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		kv.put<BotActivity>(ACTIVITY + bot, { ...activity, seen: true });
 		this.#desk.changed();
 		return true;
+	}
+
+	botWrote(bot: string, position: number): void {
+		this.#moveReadPosition(bot, { wrote: position });
+	}
+
+	conversationRead(bot: string, position: number): boolean {
+		return this.#moveReadPosition(bot, { read: position });
+	}
+
+	#moveReadPosition(bot: string, { wrote = 0, read = 0 }: Partial<ReadPosition>): boolean {
+		if (!this.#member(bot)) return false;
+		const { kv } = this.ctx.storage;
+		const was = kv.get<ReadPosition>(READ_POSITION + bot) ?? { wrote: 0, read: 0 };
+		const now = { wrote: Math.max(was.wrote, wrote), read: Math.max(was.read, read) };
+		if (now.wrote === was.wrote && now.read === was.read) return true;
+		kv.put<ReadPosition>(READ_POSITION + bot, now);
+		if (isUnread(now) !== isUnread(was)) this.#desk.changed();
+		return true;
+	}
+
+	#unread(): string[] {
+		return [...this.ctx.storage.kv.list<ReadPosition>({ prefix: READ_POSITION })]
+			.filter(([, position]) => isUnread(position))
+			.map(([key]) => key.slice(READ_POSITION.length))
+			.filter((bot) => this.#member(bot));
 	}
 
 	#activity(): Record<string, BotActivity> {

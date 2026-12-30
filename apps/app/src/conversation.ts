@@ -1450,6 +1450,16 @@ export class MessageLog {
 		};
 	}
 
+	lastBotPosition(turnId?: string): number | undefined {
+		const [ofTurn, ...bound] = turnId === undefined ? [""] : ["AND turn_id = ?", turnId];
+		return this.#sql
+			.exec<{ seq: number }>(
+				`SELECT seq FROM ditto_messages WHERE speaker = 'bot' ${ofTurn} ORDER BY seq DESC LIMIT 1`,
+				...bound,
+			)
+			.toArray()[0]?.seq;
+	}
+
 	positionOf(id: string): number | undefined {
 		return this.#sql
 			.exec<{ seq: number }>("SELECT seq FROM ditto_messages WHERE id = ? AND speaker <> 'bot'", id)

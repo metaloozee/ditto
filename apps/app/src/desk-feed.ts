@@ -40,6 +40,7 @@ export interface DeskSources {
 	botBehind: (worker: string) => string;
 	workThread: (worker: string) => string | undefined;
 	activity: () => Record<string, BotActivity>;
+	unread: () => string[];
 	recheckActivity: () => Promise<boolean>;
 }
 
@@ -160,6 +161,7 @@ export class DeskFeed {
 					request.app.name,
 			})),
 			activity: this.#sources.activity(),
+			unread: this.#sources.unread(),
 			deleted,
 		});
 	}

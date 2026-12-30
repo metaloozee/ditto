@@ -269,6 +269,37 @@ export async function cuttable(page: Page) {
 	};
 }
 
+interface DeskState {
+	unread: string[];
+}
+
+export function deskFrames(page: Page): DeskState[] {
+	const frames: DeskState[] = [];
+	page.on("websocket", (socket) => {
+		if (!socket.url().endsWith("/desk")) return;
+		socket.on("framereceived", ({ payload }) => {
+			const sent = JSON.parse(String(payload)) as { type?: string } & DeskState;
+			if (sent.type === "desk") frames.push(sent);
+		});
+	});
+	return frames;
+}
+
+export function reportedReads(page: Page, botId: string): number[] {
+	const positions: number[] = [];
+	page.on("request", (request) => {
+		if (!request.url().endsWith(`/bots/${botId}/read`)) return;
+		positions.push((request.postDataJSON() as { position: number }).position);
+	});
+	return positions;
+}
+
+export const setVisibility = (page: Page, visibilityState: "visible" | "hidden") =>
+	page.evaluate((state) => {
+		Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+		document.dispatchEvent(new Event("visibilitychange"));
+	}, visibilityState);
+
 export async function addSpecialist(
 	context: BrowserContext,
 	workspaceId: string,
