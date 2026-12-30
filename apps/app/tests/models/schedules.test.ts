@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Schedule, Turn } from "../../src/bot-rpc.ts";
+import type { ScheduleDue } from "../../src/lib/test-stage.ts";
 import {
 	type ActionApproval,
 	type GroupThreadRecord,
@@ -30,6 +31,7 @@ import {
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
 	useIncluded,
+	failNextWorkersAiRequest,
 	workersAiConversations,
 	workersAiRequests,
 } from "./workers-ai.ts";
@@ -88,9 +90,43 @@ async function onlySchedule(signedIn: Owner, bot?: string) {
 	return schedule;
 }
 
-async function makeDue({ context, workspaceId, botId }: Owner, id: string, bot = botId) {
+async function makeDue(
+	{ context, workspaceId, botId }: Owner,
+	id: string,
+	bot = botId,
+	due: ScheduleDue = {},
+) {
 	const path = `${botPath(workspaceId, bot)}/__test/schedules/${id}/due`;
-	expect((await context.request.post(path)).status()).toBe(204);
+	expect((await context.request.post(path, { data: due })).status()).toBe(204);
+}
+
+const EVERY_WEEKDAY = {
+	every: "week",
+	weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday"],
+	times: ["09:00"],
+};
+const EVERY_WEEKDAY_IN_WORDS = "every weekday (Monday to Friday) at 9:00 AM";
+const ASKED_TO_REPEAT = "Every weekday at 9, delete the old build.";
+
+const toRepeat = (repeat: Record<string, unknown> = EVERY_WEEKDAY): ScriptedCall => ({
+	name: "schedule",
+	arguments: { what: WHAT, repeat },
+});
+
+const repeated = (signedIn: Owner) => scheduled(signedIn, toRepeat(), ASKED_TO_REPEAT);
+
+const lastOf = async (signedIn: Owner) => (await onlySchedule(signedIn)).last;
+
+const refusesNext = ({ accountId }: Owner) =>
+	failNextWorkersAiRequest({ status: 400, account: accountId });
+
+const standings = async (signedIn: Owner) =>
+	(await runs(signedIn)).map(({ status, schedule }) => (schedule?.saysItPaused ? "told" : status));
+
+async function pendingApprovals({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/approvals"));
+	const { approvals } = (await response.json()) as { approvals: ActionApproval[] };
+	return approvals.filter(({ status }) => status === "pending");
 }
 
 async function turns({ context, workspaceId, botId }: Owner, bot = botId) {
@@ -402,6 +438,229 @@ describe("scheduled work that is due", () => {
 		]);
 		expect((await computerStatus(context, workspaceId)).computer).toBe("stopped");
 	});
+});
+
+describe("work that repeats", () => {
+	it("keeps the rule in the owner's time zone, and tells the bot its words and the next run", async () => {
+		const signedIn = await setUp();
+		const { next, alarm, when, asked } = await repeated(signedIn);
+		expect({ when, asked }).toEqual({
+			when: { kind: "repeats", rule: EVERY_WEEKDAY },
+			asked: ASKED_TO_REPEAT,
+		});
+		expect(alarm).toBe(Date.parse(next ?? ""));
+		expect(alarm).toBeGreaterThan(Date.now());
+		const answered = await lastAsked(signedIn);
+		expect(answered).toContain(EVERY_WEEKDAY_IN_WORDS);
+		expect(answered).toMatch(
+			/The next run is on (Mon|Tues|Wednes|Thurs|Fri)day, .+ at 9:00 AM \(America\/New_York\)/,
+		);
+	});
+
+	it("refuses more than one run an hour, with the reason", async () => {
+		const signedIn = await setUp();
+		await calls(signedIn, toRepeat({ every: "day", times: ["09:00", "09:15"] }));
+		await says(signedIn, "Not that often.");
+		await write(signedIn, "Check every 15 minutes.");
+		expect(await lastAsked(signedIn)).toContain("at most once an hour");
+		expect(await schedules(signedIn)).toEqual([]);
+	});
+
+	it("runs once after downtime, with the next run set before it starts, whatever repeats", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const missed = "2026-11-02T14:00:00.000Z";
+		const gate = await holdBot(context, workspaceId, botId, "grant");
+		await makeDue(signedIn, id, botId, { at: missed });
+		await gate.reached();
+		const { next, alarm, last } = await onlySchedule(signedIn);
+		expect(await runs(signedIn)).toEqual([]);
+		expect(last).toEqual({ turn: `${id}-${Date.parse(missed)}`, due: missed });
+		expect(Date.parse(next ?? "")).toBeGreaterThan(Date.now());
+		expect(alarm).toBe(Date.parse(next ?? ""));
+
+		await makeDue(signedIn, id, botId, { alarmOnly: true });
+		await says(signedIn, "Done.");
+		await evictBot(context, workspaceId, botId);
+		await poll(() => runStatuses(signedIn)).toEqual([{ status: "completed", reply: "Done." }]);
+		await makeDue(signedIn, id, botId, { alarmOnly: true });
+		await poll(async () => (await onlySchedule(signedIn)).alarm).toBe(Date.parse(next ?? ""));
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		expect(await runs(signedIn)).toHaveLength(1);
+	}, 90_000);
+
+	it("gives each result its rule and tells the bot how the owner stops it", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		for (const text of ["First.", "Second."]) {
+			await says(signedIn, text);
+			await makeDue(signedIn, id);
+			await poll(async () => (await runStatuses(signedIn)).at(-1)).toEqual({
+				status: "completed",
+				reply: text,
+			});
+			await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		}
+		const all = await runs(signedIn);
+		expect(all).toHaveLength(2);
+		for (const run of all) {
+			expect(run.schedule).toMatchObject({ id, zone: ZONE, rule: EVERY_WEEKDAY_IN_WORDS });
+		}
+		expect(await lastAsked(signedIn)).toContain("they can stop it by asking you to cancel it");
+	}, 60_000);
+
+	it("skips a run while the last waits for the owner, and asks again for what was allowed once", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			const { id } = await repeated(signedIn);
+			const shell = { name: "shell", arguments: { command: "rm -rf build" } };
+			await calls(signedIn, shell);
+			await says(signedIn, "I'm not sure.");
+			await makeDue(signedIn, id);
+			await poll(() => standings(signedIn)).toEqual(["paused"]);
+			await makeDue(signedIn, id);
+			await poll(() => lastOf(signedIn)).toMatchObject({ skipped: { because: "owner", times: 1 } });
+			const skipped = await onlySchedule(signedIn);
+			expect(skipped.alarm).toBe(Date.parse(skipped.next ?? ""));
+			expect(skipped.alarm).toBeGreaterThan(Date.now());
+			expect(await runs(signedIn)).toHaveLength(1);
+
+			const [first] = await pendingApprovals(signedIn);
+			await calls(signedIn, shell);
+			await says(signedIn, "Deleted.");
+			const decided = await context.request.post(at(workspaceId, `/approvals/${first?.id}`), {
+				data: { decision: "approve", digest: first?.digest },
+			});
+			expect(decided.status()).toBe(200);
+			await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+
+			await calls(signedIn, shell);
+			await says(signedIn, "I'm not sure.");
+			await makeDue(signedIn, id);
+			await poll(() => standings(signedIn)).toEqual(["completed", "paused"]);
+			const [again, ...others] = await pendingApprovals(signedIn);
+			expect(others).toEqual([]);
+			expect(again).toMatchObject({ task: (await runs(signedIn))[1]?.id });
+			expect(again?.id).not.toBe(first?.id);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 120_000);
+
+	it("skips a run while the last waits on a model limit, which counts as no failure", async () => {
+		const signedIn = await setUp();
+		const { accountId } = signedIn;
+		const { id } = await repeated(signedIn);
+		await failNextWorkersAiRequest({ status: 429, account: accountId });
+		await makeDue(signedIn, id);
+		await poll(() => standings(signedIn)).toEqual(["interrupted"]);
+		await makeDue(signedIn, id);
+		await poll(() => lastOf(signedIn)).toMatchObject({ skipped: { because: "model" } });
+		const { failures = 0, last } = await onlySchedule(signedIn);
+		expect(failures).toBe(0);
+		expect(last).not.toHaveProperty("outcome");
+	}, 60_000);
+
+	it("pauses after three failures, tells the owner without a model, and can still be cancelled", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const settledAs = (outcome: string, count: number) =>
+			poll(async () => {
+				const { last, failures } = await onlySchedule(signedIn);
+				return { outcome: last?.outcome, failures };
+			}).toEqual({ outcome, failures: count });
+
+		await refusesNext(signedIn);
+		await makeDue(signedIn, id);
+		await settledAs("failed", 1);
+
+		await replyToNextWorkersAiTurn({ deltas: ["Working."], hold: true, account: accountId });
+		await makeDue(signedIn, id);
+		await poll(async () => (await runs(signedIn)).at(-1)?.reply).toBe("Working.");
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+			data: { turn: (await runs(signedIn)).at(-1)?.id },
+		});
+		expect(stopped.ok()).toBe(true);
+		await settledAs("stopped", 1);
+
+		await refusesNext(signedIn);
+		await makeDue(signedIn, id);
+		await settledAs("failed", 2);
+		await refusesNext(signedIn);
+		await makeDue(signedIn, id);
+		await settledAs("failed", 3);
+		const asked = (await workersAiRequests(accountId)).length;
+		expect(await standings(signedIn)).toEqual(["failed", "stopped", "failed", "failed", "told"]);
+		const told = (await runs(signedIn)).at(-1)?.reply;
+		expect(told).toContain("last 3 runs in a row failed");
+		expect(told).toContain(`${EVERY_WEEKDAY_IN_WORDS} (${ZONE})`);
+		expect(await onlySchedule(signedIn)).toMatchObject({
+			next: null,
+			alarm: null,
+			paused: { by: "failures", problem: expect.any(String) },
+		});
+
+		await makeDue(signedIn, id);
+		await poll(async () => (await onlySchedule(signedIn)).alarm).toBeNull();
+		await evictBot(context, workspaceId, botId);
+		expect(await standings(signedIn)).toHaveLength(5);
+		expect(await workersAiRequests(accountId)).toHaveLength(asked);
+
+		await calls(signedIn, { name: "list_schedules" });
+		await says(signedIn, "It's paused.");
+		await write(signedIn, LISTED);
+		expect(await lastAsked(signedIn)).toContain(
+			"It's paused, because its last 3 runs in a row failed",
+		);
+		await calls(signedIn, { name: "cancel_schedule", arguments: { schedule: id } });
+		await says(signedIn, "Cancelled.");
+		await write(signedIn, "Cancel it.");
+		expect(await schedules(signedIn)).toEqual([]);
+	}, 120_000);
+
+	it("is still going until the work thread it started has reported", async () => {
+		const signedIn = await setUp();
+		const { accountId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const by = (bot: string, reply: Parameters<typeof replyToNextTurnOf>[1]) =>
+			replyToNextTurnOf(bot, reply, accountId);
+		await by("Ditto", {
+			calls: [
+				{ name: "start_work_thread", arguments: { title: "Prices", brief: "Compare prices." } },
+			],
+		});
+		await by("Ditto", { deltas: ["It's under way."] });
+		await by(WORK_THREAD_NAME, { deltas: ["Acme is cheapest."], hold: true });
+		await makeDue(signedIn, id);
+		await poll(() => runStatuses(signedIn)).toEqual([
+			{ status: "completed", reply: "It's under way." },
+		]);
+		await makeDue(signedIn, id);
+		await poll(() => lastOf(signedIn)).toMatchObject({ skipped: { because: "handed-on" } });
+		expect(await lastOf(signedIn)).not.toHaveProperty("outcome");
+
+		const findings = [{ criterion: 1, met: true, quote: "Acme is cheapest" }];
+		await by("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+		});
+		await by("Ditto", { deltas: ["Acme is cheapest, as you scheduled."] });
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		const report = (await turns(signedIn)).find(({ result }) => result);
+		expect(report?.reportsOnSchedule).toMatchObject({ id, rule: EVERY_WEEKDAY_IN_WORDS });
+
+		await by("Ditto", { deltas: ["Nothing new."] });
+		await makeDue(signedIn, id);
+		await poll(async () => (await runStatuses(signedIn)).at(-1)).toEqual({
+			status: "completed",
+			reply: "Nothing new.",
+		});
+	}, 90_000);
 });
 
 describe("who can make a schedule", () => {

@@ -1,7 +1,8 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Schedule } from "../src/bot-rpc.ts";
+import type { RepeatingRule, Schedule } from "../src/bot-rpc.ts";
+import { nextRun, readRule, ruleInWords } from "../src/schedule-rules.ts";
 import { instantAt, timeIn, timeZoneNamed } from "../src/schedule-times.ts";
 import { Schedules } from "../src/schedules.ts";
 import { memoryStorage } from "./memory-storage.ts";
@@ -139,7 +140,7 @@ it("gives one run for each schedule, whatever order alarms, repeats and cancella
 				expect(run !== undefined).toBe(mayRun);
 			}
 			expect(new Set(ran).size).toBe(ran.length);
-			expect(schedules.active()).toEqual(
+			expect(schedules.holding()).toEqual(
 				ids.filter((id) => !ran.includes(id) && !cancelled.has(id)),
 			);
 		}),
@@ -155,5 +156,272 @@ it("keeps a run due when handing it over fails", () => {
 			throw new Error("reset");
 		}),
 	).toThrow("reset");
-	expect(schedules.active()).toEqual(["a"]);
+	expect(schedules.holding()).toEqual(["a"]);
+});
+
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"] as const;
+const weekdaysAt = (...times: string[]): RepeatingRule => ({
+	every: "week",
+	weekdays: [...WEEKDAYS],
+	times,
+});
+const daily = (...times: string[]): RepeatingRule => ({ every: "day", times });
+const monthly = (monthDays: number[], ...times: string[]): RepeatingRule => ({
+	every: "month",
+	monthDays,
+	times,
+});
+const hourly = daily(
+	...Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:30`),
+);
+
+function runsFrom(rule: RepeatingRule, zone: string, from: string, count: number): string[] {
+	const runs: string[] = [];
+	let after = Date.parse(from);
+	let last: number | undefined;
+	while (runs.length < count) {
+		const next = nextRun(rule, zone, { after, last });
+		runs.push(next.toISOString());
+		after = last = next.getTime();
+	}
+	return runs;
+}
+
+describe("when repeating work runs", () => {
+	it("keeps to weekdays", () => {
+		expect(runsFrom(weekdaysAt("09:00"), "Asia/Kolkata", "2027-01-07T12:00:00Z", 3)).toEqual([
+			"2027-01-08T03:30:00.000Z",
+			"2027-01-11T03:30:00.000Z",
+			"2027-01-12T03:30:00.000Z",
+		]);
+	});
+
+	it("runs later the same day when there is a time left, by the owner's date", () => {
+		expect(
+			runsFrom(daily("09:00", "17:30"), "Pacific/Auckland", "2027-06-01T21:30:00Z", 3),
+		).toEqual(["2027-06-02T05:30:00.000Z", "2027-06-02T21:00:00.000Z", "2027-06-03T05:30:00.000Z"]);
+	});
+
+	it("keeps 9 at 9 when the clocks change", () => {
+		expect(runsFrom(daily("09:00"), "America/New_York", "2027-03-12T15:00:00Z", 3)).toEqual([
+			"2027-03-13T14:00:00.000Z",
+			"2027-03-14T13:00:00.000Z",
+			"2027-03-15T13:00:00.000Z",
+		]);
+	});
+
+	it("runs a time the clocks skip at the next one there is, and one they repeat once", () => {
+		expect(runsFrom(daily("02:30"), "America/New_York", "2027-03-13T12:00:00Z", 2)).toEqual([
+			"2027-03-14T07:00:00.000Z",
+			"2027-03-15T06:30:00.000Z",
+		]);
+		expect(runsFrom(daily("01:30"), "America/New_York", "2027-11-06T12:00:00Z", 2)).toEqual([
+			"2027-11-07T05:30:00.000Z",
+			"2027-11-08T06:30:00.000Z",
+		]);
+	});
+
+	it("stays an hour apart when the clocks skip one of its hours", () => {
+		expect(runsFrom(hourly, "America/New_York", "2027-03-14T06:00:00Z", 3)).toEqual([
+			"2027-03-14T06:30:00.000Z",
+			"2027-03-14T07:30:00.000Z",
+			"2027-03-14T08:30:00.000Z",
+		]);
+	});
+
+	it("takes a short month's last day for a day it doesn't have, once", () => {
+		expect(runsFrom(monthly([31], "09:00"), "UTC", "2027-01-31T10:00:00Z", 3)).toEqual([
+			"2027-02-28T09:00:00.000Z",
+			"2027-03-31T09:00:00.000Z",
+			"2027-04-30T09:00:00.000Z",
+		]);
+		expect(runsFrom(monthly([29, 30], "09:00"), "UTC", "2028-02-01T00:00:00Z", 2)).toEqual([
+			"2028-02-29T09:00:00.000Z",
+			"2028-03-29T09:00:00.000Z",
+		]);
+	});
+});
+
+describe("a repeating rule in words", () => {
+	it.each([
+		[daily("09:00"), "every day at 9:00 AM"],
+		[weekdaysAt("09:00", "17:30"), "every weekday (Monday to Friday) at 9:00 AM and 5:30 PM"],
+		[
+			{ every: "week", weekdays: ["monday", "wednesday", "sunday"], times: ["00:05"] },
+			"every Monday, Wednesday, and Sunday at 12:05 AM",
+		],
+		[monthly([1, 15], "12:00"), "on the 1st and 15th of every month at 12:00 PM"],
+		[monthly([31], "08:00"), "on the last day of every month at 8:00 AM"],
+		[
+			monthly([2, 30], "08:00"),
+			"on the 2nd and 30th of every month, or the last day of a shorter one, at 8:00 AM",
+		],
+		[hourly, "every hour, at 30 minutes past"],
+	] satisfies [RepeatingRule, string][])("%j", (rule, words) => {
+		expect(ruleInWords(rule)).toBe(words);
+	});
+});
+
+describe("reading the rule a bot gives", () => {
+	it("puts days and times in order, and calls all seven days every day", () => {
+		expect(
+			readRule({
+				every: "week",
+				weekdays: ["friday", "monday", "friday"],
+				times: ["17:00", "09:00"],
+			}),
+		).toEqual({
+			rule: { every: "week", weekdays: ["monday", "friday"], times: ["09:00", "17:00"] },
+		});
+		expect(
+			readRule({ every: "week", weekdays: [...WEEKDAYS, "saturday", "sunday"], times: ["09:00"] }),
+		).toEqual({ rule: daily("09:00") });
+	});
+
+	it.each([
+		{ every: "day" as const, times: ["09:00", "09:59"] },
+		{ every: "day" as const, times: ["00:15", "23:30"] },
+		{
+			every: "week" as const,
+			weekdays: ["sunday" as const, "monday" as const],
+			times: ["00:15", "23:30"],
+		},
+		{ every: "month" as const, month_days: [1, 31], times: ["00:15", "23:30"] },
+		{ every: "month" as const, month_days: [1, 28], times: ["00:15", "23:30"] },
+	])("refuses more than one run an hour: %j", (order) => {
+		expect(readRule(order)).toEqual({ refused: expect.stringContaining("once an hour") });
+	});
+
+	it("allows late and early times on days that never follow each other", () => {
+		const order = {
+			every: "week" as const,
+			weekdays: ["monday" as const],
+			times: ["00:15", "23:30"],
+		};
+		expect(readRule(order)).toHaveProperty("rule");
+	});
+
+	it.each([
+		{ every: "day" as const, times: [] },
+		{ every: "day" as const, times: ["9 am"] },
+		{ every: "day" as const, times: ["24:00"] },
+		{ every: "day" as const, weekdays: ["monday" as const], times: ["09:00"] },
+		{ every: "week" as const, times: ["09:00"] },
+		{ every: "month" as const, month_days: [32], times: ["09:00"] },
+		{ every: "month" as const, times: ["09:00"] },
+	])("refuses what is no rule: %j", (order) => {
+		expect(readRule(order)).toHaveProperty("refused");
+	});
+});
+
+it("runs repeating work once for each due time, once after a gap, and never twice in an hour", () => {
+	const HOUR = 3_600_000;
+	const rules = [
+		hourly,
+		daily("02:30"),
+		daily("01:30", "02:45", "09:00"),
+		weekdaysAt("09:00"),
+		monthly([29, 31], "00:00", "02:15"),
+	];
+	const zones = ["America/New_York", "Europe/London", "Australia/Lord_Howe", "UTC"];
+	const step = fc.oneof(
+		fc.record({ does: fc.constant("wait" as const), hours: fc.integer({ min: 1, max: 1_500 }) }),
+		fc.record({
+			does: fc.constantFrom("alarm" as const, "late alarm" as const, "still going" as const),
+			hours: fc.constant(0),
+		}),
+	);
+	void fc.assert(
+		fc.property(
+			fc.constantFrom(...rules),
+			fc.constantFrom(...zones),
+			fc.integer({ min: Date.UTC(2027, 0) / HOUR, max: Date.UTC(2028, 0) / HOUR }),
+			fc.array(step, { maxLength: 40 }),
+			(rule, zone, startHour, steps) => {
+				const schedules = new Schedules(memoryStorage().storage);
+				let now = startHour * HOUR;
+				const first = nextRun(rule, zone, { after: now }).toISOString();
+				schedules.keep({ ...kept("a", first), zone, when: { kind: "repeats", rule } });
+				const passed: number[] = [];
+				for (const { does, hours } of steps) {
+					now += hours * HOUR;
+					if (does === "wait") continue;
+					const due = Date.parse(schedules.get("a")?.next ?? "");
+					if (does === "alarm") now = Math.max(now, due);
+					const run =
+						does === "still going"
+							? schedules.skipDueRun("a", now, "owner")
+							: schedules.takeDueRun("a", now, () => {}) !== undefined;
+					expect(run).toBe(now >= due);
+					const next = Date.parse(schedules.get("a")?.next ?? "");
+					if (!run) {
+						expect(next).toBe(due);
+						continue;
+					}
+					passed.push(due);
+					expect(next).toBeGreaterThan(now);
+					expect(schedules.takeDueRun("a", now, () => {})).toBeUndefined();
+				}
+				for (const [at, due] of passed.entries()) {
+					if (at) expect(due - (passed[at - 1] ?? 0)).toBeGreaterThanOrEqual(HOUR);
+				}
+			},
+		),
+		{ numRuns: 300 },
+	);
+});
+
+const repeating = (): Schedule => ({
+	...kept("a", "2027-01-01T09:00:00.000Z"),
+	when: { kind: "repeats", rule: daily("09:00") },
+});
+
+it("pauses after three failures in a row, which only a completed run breaks", () => {
+	const outcome = fc.constantFrom("completed" as const, "failed" as const, "stopped" as const);
+	void fc.assert(
+		fc.property(fc.array(fc.tuple(outcome, fc.boolean()), { maxLength: 12 }), (runs) => {
+			const schedules = new Schedules(memoryStorage().storage);
+			schedules.keep(repeating());
+			let inARow = 0;
+			let told = 0;
+			for (const [ended, skipsFirst] of runs) {
+				const due = Date.parse(schedules.get("a")?.next ?? "");
+				if (skipsFirst && schedules.get("a")?.last) schedules.skipDueRun("a", due, "model");
+				const now = Date.parse(schedules.get("a")?.next ?? "");
+				const run = schedules.takeDueRun("a", now, () => {});
+				if (!run) throw new Error("A due run didn't start");
+				for (let repeat = 0; repeat < 2; repeat += 1) {
+					schedules.settle("a", run.id, { outcome: ended, problem: "Broke." }, "now", () => told++);
+				}
+				if (ended === "completed") inARow = 0;
+				if (ended === "failed") inARow += 1;
+				const { paused, next, failures } = schedules.get("a") ?? {};
+				if (inARow === 3) {
+					expect(paused).toEqual({ by: "failures", at: "now", problem: "Broke." });
+					expect(next).toBeNull();
+					expect(schedules.holding()).toEqual(["a"]);
+					expect(schedules.takeDueRun("a", now + 1e10, () => {})).toBeUndefined();
+					break;
+				}
+				expect(paused).toBeUndefined();
+				expect(failures ?? 0).toBe(inARow);
+			}
+			expect(told).toBe(inARow === 3 ? 1 : 0);
+		}),
+	);
+});
+
+it("notes a skipped run beside the last one, until the next run", () => {
+	const schedules = new Schedules(memoryStorage().storage);
+	schedules.keep(repeating());
+	const day = (date: number) => `2027-01-0${date}T09:00:00.000Z`;
+	schedules.takeDueRun("a", Date.parse(day(1)), () => {});
+	schedules.skipDueRun("a", Date.parse(day(2)), "owner");
+	schedules.skipDueRun("a", Date.parse(day(3)), "model");
+	expect(schedules.get("a")).toMatchObject({
+		next: day(4),
+		last: { due: day(1), skipped: { due: day(3), because: "model", times: 2 } },
+	});
+	schedules.takeDueRun("a", Date.parse(day(4)), () => {});
+	expect(schedules.get("a")?.last).toEqual({ turn: `a-${Date.parse(day(4))}`, due: day(4) });
 });

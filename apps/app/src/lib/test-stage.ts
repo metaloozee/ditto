@@ -55,6 +55,8 @@ export interface BotFaults {
 
 export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit" | "finish";
 
+export type ScheduleDue = { at?: string; alarmOnly?: boolean };
+
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	evict(): void;
@@ -67,7 +69,7 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
 	schedulesKept(): (Schedule & { alarm: number | null })[];
-	makeScheduleDue(accountId: string, id: string): Promise<boolean>;
+	makeScheduleDue(accountId: string, id: string, due?: ScheduleDue): Promise<boolean>;
 	failNext(faults: BotFaults): void;
 	pauseErase(ms: number): void;
 	holdAt(point: HoldPoint, hold?: boolean): boolean;

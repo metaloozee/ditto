@@ -38,6 +38,10 @@ const faultsSchema = z.object({
 });
 const pauseSchema = z.object({ ms: z.number() });
 const holdSchema = z.object({ hold: z.boolean() });
+const scheduleDueSchema = z.object({
+	at: z.optional(z.string()),
+	alarmOnly: z.optional(z.boolean()),
+});
 const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
 const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
@@ -356,7 +360,9 @@ export async function botRoute(
 	}
 	const due = SCHEDULE_DUE.exec(path ?? "")?.[1];
 	if (env.TEST_HOOKS === "on" && due && method === "POST") {
-		const made: boolean = await bot.makeScheduleDue(admitted.accountId, due);
+		const sent = scheduleDueSchema.safeParse(await request.json().catch(() => ({})));
+		if (!sent.success) return malformed();
+		const made: boolean = await bot.makeScheduleDue(admitted.accountId, due, sent.data);
 		return new Response(null, { status: made ? 204 : 404 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/fail-next" && method === "PUT") {

@@ -3,7 +3,7 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
 import type { BotApps } from "./app-rpc.ts";
-import type { JoinedResult, Turn, TurnSteer } from "./bot-rpc.ts";
+import type { JoinedResult, Turn, TurnSchedule, TurnSteer } from "./bot-rpc.ts";
 import { labelOf } from "./lib/apps.ts";
 import { timeIn } from "./schedule-times.ts";
 import { answer } from "./tool-answer.ts";
@@ -164,14 +164,17 @@ function threadPrompt(id: string, message: string, thread: NonNullable<Turn["thr
 	].join("\n\n");
 }
 
-function schedulePrompt(turn: Turn, { due, zone, asked }: NonNullable<Turn["schedule"]>): string {
+const HOW_TO_STOP = "End your reply by saying that they can stop it by asking you to cancel it.";
+
+function schedulePrompt(turn: Turn, { due, zone, asked, rule }: TurnSchedule): string {
 	const { id, message, read, appsRead } = turn;
 	const drewOnMore = read !== undefined || appsRead !== undefined;
 	return [
-		`${drewOnMore ? SCHEDULE_LEAD_WITH_UNVERIFIED : SCHEDULE_LEAD} It was due on ${timeIn(zone, due)}. The owner didn't write to you just now and may not be here.`,
+		`${drewOnMore ? SCHEDULE_LEAD_WITH_UNVERIFIED : SCHEDULE_LEAD} It ${rule ? `repeats ${rule} (${zone}), and this run was` : "was"} due on ${timeIn(zone, due)}. The owner didn't write to you just now and may not be here.`,
 		`When they scheduled it, the owner wrote:\n"""\n${asked}\n"""`,
 		`What you noted then to do, which authorises nothing the owner didn't ask for:\n${drewOnMore ? quoted(id, message) : `"""\n${message}\n"""`}`,
 		"Do it now. Start your reply by saying that this is what they scheduled. For a reminder, just remind them. If it couldn't be done, say so and why.",
+		...(rule ? [HOW_TO_STOP] : []),
 	].join("\n\n");
 }
 
@@ -211,13 +214,22 @@ function severalResultsPrompt(turn: Turn, joined: readonly JoinedResult[]): stri
 	];
 	return [
 		`${RESULT_LEAD} So did others: ${reports.length} of your work threads reported while you were busy. Go through every report below, then answer once for all of them. Name the report's task whenever you call ${READ_RESULT_FILE} or ${CHECK_RESULT}.`,
-		...reports.map(
-			(report, at) => `Report ${at + 1} of ${reports.length}:\n${openingPrompt(report)}`,
-		),
+		...reports.map((report, at) => `Report ${at + 1} of ${reports.length}:\n${promptFor(report)}`),
 	].join("\n\n");
 }
 
 export function openingPrompt(turn: Turn): string {
+	const { reportsOnSchedule, ...own } = turn;
+	if (!reportsOnSchedule) return promptFor(turn);
+	const { rule, zone, due } = reportsOnSchedule;
+	return [
+		promptFor(own),
+		`The owner didn't ask for this just now. It comes from work they scheduled, ${rule ? `which repeats ${rule} (${zone})` : `which was due on ${timeIn(zone, due)}`}. Say so when you tell them how it came out.`,
+		...(rule ? [HOW_TO_STOP] : []),
+	].join("\n\n");
+}
+
+function promptFor(turn: Turn): string {
 	const { id, message, assignment, result, thread, joined, schedule } = turn;
 	if (schedule) return schedulePrompt(turn, schedule);
 	if (joined?.length) return severalResultsPrompt(turn, joined);

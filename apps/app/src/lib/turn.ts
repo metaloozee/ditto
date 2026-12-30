@@ -107,6 +107,15 @@ const appUseSchema: z.ZodMiniType<TurnAppUse> = z.object({
 	problem: z.optional(z.string()),
 });
 
+const scheduleSchema = z.object({
+	id: z.string(),
+	due: z.string(),
+	zone: z.string(),
+	asked: z.string(),
+	rule: z.optional(z.string()),
+	saysItPaused: z.optional(z.literal(true)),
+});
+
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
@@ -116,9 +125,8 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	joined: z.optional(z.array(joinedSchema)),
 	instructed: z.optional(steersSchema),
 	thread: z.optional(threadSchema),
-	schedule: z.optional(
-		z.object({ id: z.string(), due: z.string(), zone: z.string(), asked: z.string() }),
-	),
+	schedule: z.optional(scheduleSchema),
+	reportsOnSchedule: z.optional(scheduleSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded"])),

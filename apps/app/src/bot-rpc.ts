@@ -59,9 +59,47 @@ export interface TurnSchedule {
 	due: string;
 	zone: string;
 	asked: string;
+	rule?: string;
+	saysItPaused?: true;
 }
 
-export type ScheduleTime = { kind: "once"; at: string };
+export const WEEKDAYS = [
+	"monday",
+	"tuesday",
+	"wednesday",
+	"thursday",
+	"friday",
+	"saturday",
+	"sunday",
+] as const;
+
+export type Weekday = (typeof WEEKDAYS)[number];
+
+export type RepeatingRule = { times: string[] } & (
+	| { every: "day" }
+	| { every: "week"; weekdays: Weekday[] }
+	| { every: "month"; monthDays: number[] }
+);
+
+export type ScheduleTime = { kind: "once"; at: string } | { kind: "repeats"; rule: RepeatingRule };
+
+export type StillGoing = "queued" | "running" | "owner" | "model" | "handed-on";
+
+export interface RunEnd {
+	outcome: "completed" | "failed" | "stopped";
+	problem?: string;
+}
+
+export interface LastRun extends Partial<RunEnd> {
+	turn: string;
+	due: string;
+	skipped?: { due: string; because: StillGoing; times: number };
+}
+
+export type SchedulePause = { at: string } & (
+	| { by: "owner" }
+	| { by: "failures"; problem?: string }
+);
 
 interface DrawnFrom {
 	read?: Untrusted;
@@ -76,7 +114,9 @@ export interface Schedule extends DrawnFrom {
 	zone: string;
 	when: ScheduleTime;
 	next: string | null;
-	last?: { turn: string; due: string };
+	last?: LastRun;
+	failures?: number;
+	paused?: SchedulePause;
 	createdAt: string;
 }
 
@@ -87,6 +127,7 @@ export interface ScheduledRun extends DrawnFrom {
 	asked: string;
 	zone: string;
 	due: string;
+	rule?: string;
 }
 
 export interface Turn {
@@ -95,6 +136,7 @@ export interface Turn {
 	message: string;
 	zone?: string;
 	schedule?: TurnSchedule;
+	reportsOnSchedule?: TurnSchedule;
 	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;

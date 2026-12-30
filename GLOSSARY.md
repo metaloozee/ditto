@@ -94,7 +94,7 @@ _Avoid_: Subagent, background job. “Thread” alone in documents, though the i
 
 **Schedule**
 
-Work the owner asked one bot to do at a later time, such as a reminder. Only a turn the owner's own message started can make or cancel one. It keeps the owner's words, the time and the time zone it was asked for in. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A workspace holds up to 20 that are still to run.
+Work the owner asked one bot to do at a later time, once or repeatedly, such as a reminder or a summary every weekday. Only a turn the owner's own message started can make or cancel one. It keeps the owner's words, the time or the repeating rule, and the time zone it was asked for in. A rule names days of the week or month and local times, at least an hour apart. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A run is skipped, and noted, while the last one is still going: waiting to start, for the owner or for its model, or with a task or work thread it started unfinished. After downtime there is one late run. Three failed runs in a row pause the schedule, and the bot's conversation says so. A run the owner stopped neither counts nor breaks the row. A workspace holds up to 20 that are still to run or paused.
 _Avoid_: Reminder as the general name, cron, automation, job
 
 **Task**

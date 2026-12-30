@@ -35,6 +35,7 @@
     "src/work-threads.ts",
     "src/work-thread-tools.ts",
     "src/schedules.ts",
+    "src/schedule-rules.ts",
     "src/schedule-tools.ts",
     "tests/memory-storage.ts",
     "tests/app-access.test.ts",
