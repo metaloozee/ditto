@@ -1,3 +1,4 @@
+import { redirect } from "@tanstack/react-router";
 import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
 import { getCookie, getRequestHeaders } from "@tanstack/react-start/server";
 
@@ -12,6 +13,10 @@ export const getAccount = createServerFn({ method: "GET" }).handler(
 		return signedInAccount(auth, getRequestHeaders());
 	},
 );
+
+export async function redirectIfSignedIn() {
+	if (await getAccount()) throw redirect({ to: "/", replace: true });
+}
 
 export const getLastUsedMethod = createIsomorphicFn()
 	.server((): Method | undefined =>
