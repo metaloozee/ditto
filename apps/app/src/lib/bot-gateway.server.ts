@@ -22,7 +22,11 @@ const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
-const messageSchema = z.object({ message: z.string(), key: z.optional(z.unknown()) });
+const messageSchema = z.object({
+	message: z.string(),
+	key: z.optional(z.unknown()),
+	zone: z.optional(z.unknown()),
+});
 export const discardSchema = z.object({ ids: z.array(z.string()) });
 const faultsSchema = z.object({
 	alarms: z.optional(z.number()),
@@ -35,7 +39,9 @@ const faultsSchema = z.object({
 const pauseSchema = z.object({ ms: z.number() });
 const holdSchema = z.object({ hold: z.boolean() });
 const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
+const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
+const ZONE_LIMIT = 64;
 
 const QUERY_LIMIT = 500;
 
@@ -144,11 +150,20 @@ export async function conversationRoute(
 	return Response.json(history, { headers: { "cache-control": "no-store" } });
 }
 
-export function messageIn(sent: unknown): { message: string; key: string | undefined } | undefined {
-	const { message, key } = messageSchema.safeParse(sent).data ?? {};
+const zoneIn = (sent: unknown): string | undefined =>
+	typeof sent === "string" ? sent.slice(0, ZONE_LIMIT) : undefined;
+
+export function messageIn(
+	sent: unknown,
+): { message: string; key: string | undefined; zone: string | undefined } | undefined {
+	const { message, key, zone } = messageSchema.safeParse(sent).data ?? {};
 	const text = message?.trim();
 	if (!message || !text || message.length > MESSAGE_LENGTH) return undefined;
-	return { message: text, key: typeof key === "string" ? key.slice(0, KEY_LIMIT) : undefined };
+	return {
+		message: text,
+		key: typeof key === "string" ? key.slice(0, KEY_LIMIT) : undefined,
+		zone: zoneIn(zone),
+	};
 }
 
 export async function botRoute(
@@ -179,6 +194,7 @@ export async function botRoute(
 			said.key,
 			steer,
 			takes,
+			said.zone,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
@@ -334,6 +350,14 @@ export async function botRoute(
 	if (env.TEST_HOOKS === "on" && path === "/__test/carry-ons" && method === "GET") {
 		const waiting: number = await bot.carryOnsWaiting();
 		return Response.json({ waiting });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/schedules" && method === "GET") {
+		return Response.json(await bot.schedulesKept());
+	}
+	const due = SCHEDULE_DUE.exec(path ?? "")?.[1];
+	if (env.TEST_HOOKS === "on" && due && method === "POST") {
+		const made: boolean = await bot.makeScheduleDue(admitted.accountId, due);
+		return new Response(null, { status: made ? 204 : 404 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/fail-next" && method === "PUT") {
 		const sent = faultsSchema.safeParse(await request.json().catch(() => null));

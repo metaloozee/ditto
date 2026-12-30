@@ -116,7 +116,7 @@ export const startThread = (
 export const sayInThread = (
 	workspaceId: string,
 	id: string,
-	said: { operation: string; text: string },
+	said: { operation: string; text: string; zone: string },
 ) => change(`${base(workspaceId)}/${id}/messages`, "POST", said, entrySchema);
 
 export const addToThread = (workspaceId: string, id: string, bot: string) =>

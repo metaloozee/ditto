@@ -54,10 +54,47 @@ export interface TurnSiteRequest {
 
 export type JoinedResult = Omit<ReturnedResult, "within" | "appsRead">;
 
+export interface TurnSchedule {
+	id: string;
+	due: string;
+	zone: string;
+	asked: string;
+}
+
+export type ScheduleTime = { kind: "once"; at: string };
+
+interface DrawnFrom {
+	read?: Untrusted;
+	appsRead?: string[];
+}
+
+export interface Schedule extends DrawnFrom {
+	id: string;
+	operation: string;
+	what: string;
+	asked: string;
+	zone: string;
+	when: ScheduleTime;
+	next: string | null;
+	last?: { turn: string; due: string };
+	createdAt: string;
+}
+
+export interface ScheduledRun extends DrawnFrom {
+	id: string;
+	schedule: string;
+	what: string;
+	asked: string;
+	zone: string;
+	due: string;
+}
+
 export interface Turn {
 	id: string;
 	pair: Pair;
 	message: string;
+	zone?: string;
+	schedule?: TurnSchedule;
 	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
@@ -98,6 +135,14 @@ export interface Turn {
 	shared?: TurnShare;
 	followed?: Followed[];
 }
+
+export const isStartedByOwner = ({
+	assignment,
+	result,
+	thread,
+	schedule,
+}: Pick<Turn, "assignment" | "result" | "thread" | "schedule">): boolean =>
+	!assignment && !result && !schedule && (!thread || thread.from === "owner");
 
 export const awaitsCommand = ({
 	waitsForAnswers = [],
@@ -158,6 +203,7 @@ export interface Queued {
 	message: string;
 	queuedAt: string;
 	key?: string;
+	zone?: string;
 	steering?: string;
 	placedAs?: string;
 }
@@ -176,7 +222,7 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	speaker: "owner" | "requester" | "member" | "bot";
+	speaker: "owner" | "requester" | "member" | "schedule" | "bot";
 	text: string;
 	at: string;
 }
@@ -316,6 +362,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		key?: string,
 		steer?: boolean,
 		takes?: string[],
+		zone?: string,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;

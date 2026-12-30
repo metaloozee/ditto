@@ -85,6 +85,8 @@ import {
 	readPullRequestAsked,
 	refusalIn,
 } from "./pull-requests.ts";
+import { timeZoneNamed } from "./schedule-times.ts";
+import { MAX_SCHEDULES } from "./schedules.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -193,6 +195,7 @@ import type {
 	Team,
 	StopLoss,
 	BotActivity,
+	HeldSchedules,
 	UnfinishedTask,
 	Verdict,
 	WorkThreadOrder,
@@ -213,6 +216,7 @@ const FILES_KEPT = "filesBackup:";
 const FILES_UNSAVED = "filesUnsaved";
 const DELETED = "deletedBot:";
 const ACTIVITY = "activity:";
+const SCHEDULES = "schedules:";
 const hasEnded = ({ status }: BotActivity) =>
 	status === "completed" || status === "failed" || status === "stopped";
 const REMOVE_FOLDER_MS = 30_000;
@@ -1681,6 +1685,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
+		kv.delete(SCHEDULES + id);
 		this.#forgetRequestsOf(id);
 		this.#appAccess.forgetBot(id);
 		this.#appCalls.forgetBot(id);
@@ -2480,6 +2485,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (member) this.#timeline.said(member, said);
 	}
 
+	async holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules> {
+		if (!this.#member(bot)) return "not-a-member";
+		const { kv } = this.ctx.storage;
+		const before = kv.get<string[]>(SCHEDULES + bot)?.length ?? 0;
+		const all = [...kv.list<string[]>({ prefix: SCHEDULES })];
+		const total = all.reduce((sum, [, held]) => sum + held.length, schedules.length - before);
+		if (schedules.length > before && total > MAX_SCHEDULES) return "full";
+		if (schedules.length) kv.put(SCHEDULES + bot, schedules);
+		else kv.delete(SCHEDULES + bot);
+		return "held";
+	}
+
 	turnMoved(bot: string, activity: BotActivity): void {
 		if (!this.#member(bot)) return;
 		const { kv } = this.ctx.storage;
@@ -2567,10 +2584,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async sayInThread(
 		id: string,
-		{ operation, text }: { operation: string; text: string },
+		{ operation, text, zone }: { operation: string; text: string; zone?: string },
 	): Promise<{ said: ThreadEntry } | ThreadRefused> {
 		if (!text.trim()) return { refused: "Write something to send." };
-		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
+		const said = await this.#postAfter(() =>
+			this.#threads.say(id, "owner", operation, text, { zone: timeZoneNamed(zone) }),
+		);
 		return said ? { said } : { missing: true };
 	}
 

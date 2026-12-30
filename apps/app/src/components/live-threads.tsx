@@ -25,6 +25,7 @@ import {
 	threadItems,
 	threadStop,
 } from "#/lib/threads.ts";
+import { browserTimeZone } from "#/lib/turn.ts";
 import type { GroupThreadRecord, ThreadView } from "#/workspace-rpc.ts";
 
 const FOLLOW_MS = 2000;
@@ -126,7 +127,11 @@ export function useGroupThreads({
 		if (!id) return;
 		showDraftGone(id);
 		const operation = operationFor(said, `${id}\n${text}`);
-		const answer = await sayInThread(workspaceId, id, { operation, text });
+		const answer = await sayInThread(workspaceId, id, {
+			operation,
+			text,
+			zone: browserTimeZone(),
+		});
 		if (answer) said.current = undefined;
 		if (answer && "refused" in answer) toast({ state: "error", message: answer.refused });
 		else if (!answer)

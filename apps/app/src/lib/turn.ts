@@ -116,6 +116,9 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	joined: z.optional(z.array(joinedSchema)),
 	instructed: z.optional(steersSchema),
 	thread: z.optional(threadSchema),
+	schedule: z.optional(
+		z.object({ id: z.string(), due: z.string(), zone: z.string(), asked: z.string() }),
+	),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded"])),
@@ -162,13 +165,15 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 		z.object({
 			id: z.string(),
 			turnId: z.string(),
-			speaker: z.enum(["owner", "requester", "member", "bot"]),
+			speaker: z.enum(["owner", "requester", "member", "schedule", "bot"]),
 			text: z.string(),
 			at: z.string(),
 			position: z.number(),
 		}),
 	),
 });
+
+export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export async function startTurn(
 	workspaceId: string,
@@ -184,6 +189,7 @@ export async function startTurn(
 		body: JSON.stringify({
 			message,
 			key,
+			zone: browserTimeZone(),
 			...(steer ? { steer } : {}),
 			...(takes.length ? { takes } : {}),
 		}),

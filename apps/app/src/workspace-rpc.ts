@@ -694,9 +694,12 @@ export interface ThreadDelivery extends ThreadPost {
 	thread: ThreadRef;
 	earlier: ThreadPost[];
 	owner?: string;
+	zone?: string;
 	catchUpFor?: string;
 	caughtUp?: number;
 }
+
+export type HeldSchedules = "held" | "full" | "not-a-member";
 
 export type ThreadRefused = { missing: true } | { refused: string };
 
@@ -1012,6 +1015,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	readsTogether(bot: string, turn: string, joined: string[]): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules>;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
 	timeline(knownRevision?: string): Promise<TimelineRead>;
@@ -1024,7 +1028,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	}): Promise<{ started: GroupThreadRecord } | { refused: string }>;
 	sayInThread(
 		id: string,
-		said: { operation: string; text: string },
+		said: { operation: string; text: string; zone?: string },
 	): Promise<{ said: ThreadEntry } | ThreadRefused>;
 	changeThread(
 		id: string,

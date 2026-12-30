@@ -289,8 +289,8 @@ function useFound(workspaceId: string, botId: string, query: string, hidesResult
 				setFound({
 					status: answer ? "done" : "failed",
 					messages: hidesResults
-						? messages.filter(({ speaker }) => speaker !== "requester")
-						: messages,
+						? messages.filter(({ speaker }) => speaker !== "requester" && speaker !== "schedule")
+						: messages.filter(({ speaker }) => speaker !== "schedule"),
 					memory: memory ?? [],
 				});
 			});
@@ -1340,8 +1340,8 @@ function Home() {
 			: [];
 
 	const showsRequests = botId !== ditto.id;
-	const hidesMessage = ({ result }: Exchange) =>
-		result !== undefined && (result.workThread || !showsRequests);
+	const hidesMessage = ({ result, schedule }: Exchange) =>
+		schedule !== undefined || (result !== undefined && (result.workThread || !showsRequests));
 	const threadCards = workThreads.cardsIn(botId, started);
 	const followingOf = (key: string) =>
 		updates

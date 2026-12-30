@@ -54,7 +54,7 @@ _Avoid_: Bot model
 
 **Turn**
 
-One message from the owner to a bot and the bot's reply. A turn keeps the pair it started on, unless the owner resumes it on another.
+One message from the owner to a bot and the bot's reply. A schedule, a task, a result or a message in a group thread can start one too; none of those counts as the owner writing. A turn keeps the pair it started on, unless the owner resumes it on another.
 
 **Steer**
 
@@ -84,13 +84,18 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup, work threads and schedules go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Work thread**
 
 A separate session of one bot, which does one piece of longer work the owner asked that bot for while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so no other bot talks in it. The owner can write to it while it works. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
 _Avoid_: Subagent, background job. “Thread” alone in documents, though the interface says it where only a work thread can be meant
+
+**Schedule**
+
+Work the owner asked one bot to do at a later time, such as a reminder. Only a turn the owner's own message started can make or cancel one. It keeps the owner's words, the time and the time zone it was asked for in. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A workspace holds up to 20 that are still to run.
+_Avoid_: Reminder as the general name, cron, automation, job
 
 **Task**
 

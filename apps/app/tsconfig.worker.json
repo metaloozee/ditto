@@ -31,6 +31,8 @@
     "src/instructions.ts",
     "src/work-threads.ts",
     "src/work-thread-tools.ts",
+    "src/schedules.ts",
+    "src/schedule-tools.ts",
     "tests/memory-storage.ts",
     "tests/app-access.test.ts",
     "tests/app-connections.test.ts",
@@ -38,7 +40,8 @@
     "tests/computer-lifetime.test.ts",
     "tests/tasks.test.ts",
     "tests/threads.test.ts",
-    "tests/timeline.test.ts"
+    "tests/timeline.test.ts",
+    "tests/schedules.test.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",
