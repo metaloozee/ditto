@@ -60,7 +60,9 @@ export interface TurnSchedule {
 	zone: string;
 	what: string;
 	asked: string;
+	timeTheySet?: string;
 	rule?: string;
+	startedNow?: true;
 	saysItPaused?: true;
 }
 
@@ -94,6 +96,7 @@ export interface RunEnd {
 export interface LastRun extends Partial<RunEnd> {
 	turn: string;
 	due: string;
+	startedNow?: true;
 	skipped?: { due: string; because: StillGoing; times: number };
 }
 
@@ -112,9 +115,11 @@ export interface Schedule extends DrawnFrom {
 	operation: string;
 	what: string;
 	asked: string;
+	timeTheySet?: string;
 	zone: string;
 	when: ScheduleTime;
 	next: string | null;
+	lastPlanned?: string;
 	last?: LastRun;
 	failures?: number;
 	paused?: SchedulePause;
@@ -123,22 +128,43 @@ export interface Schedule extends DrawnFrom {
 
 export interface ScheduleView extends Pick<
 	Schedule,
-	"id" | "what" | "asked" | "zone" | "when" | "next" | "last" | "paused" | "createdAt"
+	| "id"
+	| "what"
+	| "asked"
+	| "zone"
+	| "when"
+	| "next"
+	| "lastPlanned"
+	| "last"
+	| "paused"
+	| "createdAt"
 > {
 	rule?: string;
 	going: boolean;
 }
 
-export type ScheduleChange = { changed: ScheduleView } | { refused: "over" | "passed" };
+export interface ScheduleEdit {
+	what: string;
+	zone: string;
+	when: ScheduleTime;
+}
+
+export type EditRefusal = "words" | "zone" | "time" | "rule" | "often" | "passed" | "over";
+
+export type ScheduleChange<Refusal extends string = "over" | "passed"> =
+	| { changed: ScheduleView }
+	| { refused: Refusal };
 
 export interface ScheduledRun extends DrawnFrom {
 	id: string;
 	schedule: string;
 	what: string;
 	asked: string;
+	timeTheySet?: string;
 	zone: string;
 	due: string;
 	rule?: string;
+	startedNow?: true;
 }
 
 export interface Turn {
@@ -476,6 +502,12 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	schedules(): Promise<ScheduleView[]>;
 	pauseSchedule(id: string): Promise<ScheduleChange | null>;
 	resumeSchedule(accountId: string, id: string): Promise<ScheduleChange | null>;
+	editSchedule(
+		accountId: string,
+		id: string,
+		edit: ScheduleEdit,
+	): Promise<ScheduleChange<EditRefusal> | null>;
+	runSchedule(accountId: string, id: string): Promise<ScheduleChange<"going"> | null>;
 	deleteSchedule(id: string): Promise<boolean>;
 }
 

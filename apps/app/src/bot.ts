@@ -36,8 +36,10 @@ import type {
 	ResumeAnswer,
 	RunEnd,
 	Schedule,
+	EditRefusal,
 	ScheduleChange,
 	ScheduledRun,
+	ScheduleEdit,
 	ScheduleTime,
 	ScheduleView,
 	StillGoing,
@@ -90,7 +92,7 @@ import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, offeredPair, offersPair, type Pair, withModelId } from "./lib/model-access.ts";
 import { faultOf, isWithoutToolsText, onOperatorsAccount } from "./lib/provider-fault.ts";
-import { nextRun, readRule, ruleInWords } from "./lib/schedule-rules.ts";
+import { nextRun, readRule, ruleInWords, SCHEDULED_WORK_LENGTH } from "./lib/schedule-rules.ts";
 import { instantAt, timeIn, timeZoneNamed } from "./lib/schedule-times.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
@@ -124,10 +126,12 @@ import {
 } from "./schedule-tools.ts";
 import {
 	FAILURES_BEFORE_PAUSE,
+	firstRunAfter,
 	MAX_SCHEDULES,
-	SCHEDULED_WORK_LENGTH,
+	runOf,
 	Schedules,
 	viewOf,
+	withEdit,
 } from "./schedules.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -162,6 +166,7 @@ import type {
 	RuledKind,
 	GatedOutcome,
 	HandedOn,
+	SchedulesOfBot,
 	InstructionDelivery,
 	Member,
 	NotRun,
@@ -336,10 +341,10 @@ function openingOf(
 	| "appsRead"
 > {
 	if ("run" in received) {
-		const { schedule, what, asked, zone, due, rule, read, appsRead } = received.run;
+		const { id: _, schedule, read, appsRead, ...run } = received.run;
 		return {
-			message: what,
-			schedule: { id: schedule, due, zone, what, asked, ...(rule && { rule }) },
+			message: run.what,
+			schedule: { id: schedule, ...run },
 			...(read && { read }),
 			...appsReadIn({ appsRead }),
 		};
@@ -788,7 +793,7 @@ const deliveriesReadIn = ({ id, joined = [] }: Pick<Turn, "id" | "joined">) => [
 
 function lastRunInWords({ last, zone }: Schedule): string {
 	if (!last) return "It hasn't run yet.";
-	const ran = `The run due on ${timeIn(zone, last.due)} ${
+	const ran = `The run ${last.startedNow ? "the owner started" : "due"} on ${timeIn(zone, last.due)} ${
 		last.outcome ? RUN_ENDED[last.outcome] : "isn't over"
 	}.`;
 	const { skipped } = last;
@@ -825,7 +830,7 @@ function taskOf(turn: Turn): string {
 		return `the turn where you read ${result.from.name}'s result for "${result.title}" at ${startedAt}, which says:\n"""\n${quoted}\n"""`;
 	}
 	if (schedule) {
-		return `the work they scheduled for ${timeIn(schedule.zone, schedule.due)}, which you noted as:\n"""\n${quoted}\n"""`;
+		return `the work they scheduled for ${timeIn(schedule.zone, schedule.due)}, which says:\n"""\n${quoted}\n"""`;
 	}
 	return assignment
 		? `the task ${assignment.from.name} assigned you at ${startedAt}, with this brief:\n"""\n${quoted}\n"""`
@@ -953,6 +958,8 @@ function aboutTask(turn: Turn, host: string): string {
 	return `The owner answered your request to reach ${host} in ${taskOf(turn)}\nCarry on with that task only.`;
 }
 
+const pausedItself = ({ paused }: Schedule) => paused?.by === "failures";
+
 const pauseNoticeOf = (run: string) => `${run}-paused`;
 
 const botReply = (turn: Turn, from = 0): LoggedMessage => ({
@@ -1065,7 +1072,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				pausedSchedulesSection(() =>
 					this.#schedules
 						.all()
-						.flatMap(({ id, paused }) => (paused?.by === "failures" ? [id] : [])),
+						.filter(pausedItself)
+						.map(({ id }) => id),
 				),
 			],
 			untrusted: (message) =>
@@ -2437,7 +2445,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #tellSchedulesHeld(): Promise<LifecycleJobOutcome> {
 		try {
 			const workspace = await this.#workspace();
-			await workspace?.holdSchedules(this.#botId, this.#schedules.holding());
+			await workspace?.holdSchedules(this.#botId, this.#schedulesHeld());
 			return undefined;
 		} catch (error) {
 			console.error("The Workspace wasn't told which schedules are left:", error);
@@ -2445,7 +2453,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	#schedulesHeld(): SchedulesOfBot {
+		const pausedThemselves = this.#schedules.all().filter(pausedItself);
+		return { ids: this.#schedules.holding(), pausedThemselves: pausedThemselves.map(viewOf) };
+	}
+
 	async #tellSchedulesHeldNow(): Promise<void> {
+		await this.#passHold("tell-schedules");
 		if ((await this.#tellSchedulesHeld()) === undefined) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(SCHEDULES_HELD));
 		}
@@ -2522,7 +2536,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return { refused: NOT_ORDERED };
 			const id = `schedule-${crypto.randomUUID()}`;
 			await this.#tellSchedulesHeldLater();
-			const held = await workspace.holdSchedules(this.#botId, [...this.#schedules.holding(), id]);
+			const { ids, pausedThemselves } = this.#schedulesHeld();
+			const held = await workspace.holdSchedules(this.#botId, {
+				ids: [...ids, id],
+				pausedThemselves,
+			});
 			if (held !== "held") {
 				await this.#upkeep(this.#lifecycle.jobs.cancel(SCHEDULES_HELD));
 				return {
@@ -2650,23 +2668,112 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!schedule) return null;
 			if (!schedule.paused) return { changed: viewOf(schedule) };
 			const { paused: _, failures: __, ...rest } = schedule;
-			const { when, zone, last } = rest;
-			const now = Date.now();
-			const next =
-				when.kind === "repeats"
-					? nextRun(when.rule, zone, { after: now, ...(last && { last: Date.parse(last.due) }) })
-					: instantAt(when.at, zone);
-			if (!next || next.getTime() <= now) return { refused: "passed" };
+			const next = firstRunAfter(rest, Date.now());
+			if (next === undefined) return { refused: "passed" };
 			await this.#lifecycle.jobs.push({
 				id: `${SCHEDULE_DUE}:${id}`,
 				fn: SCHEDULE_DUE,
-				time: next.getTime(),
+				time: next,
 				payload: { accountId },
 			});
-			const resumed: Schedule = { ...rest, next: next.toISOString() };
-			this.#schedules.keep(resumed);
+			const resumed: Schedule = { ...rest, next: new Date(next).toISOString() };
+			await this.#changingOnDesk(schedule, () => this.#schedules.keep(resumed));
 			return { changed: viewOf(resumed) };
 		});
+	}
+
+	async #changingOnDesk(schedule: Schedule, change: () => void): Promise<void> {
+		const isOnDesk = pausedItself(schedule);
+		if (isOnDesk) await this.#tellSchedulesHeldLater();
+		change();
+		if (isOnDesk) await this.#tellSchedulesHeldNow();
+	}
+
+	editSchedule(
+		accountId: string,
+		id: string,
+		edit: ScheduleEdit,
+	): Promise<ScheduleChange<EditRefusal> | null> {
+		return this.#inScheduleLine(async () => {
+			const schedule = this.#schedules.getListed(id);
+			if (!schedule) return null;
+			const answer = withEdit(schedule, edit, Date.now());
+			if ("refused" in answer) return answer;
+			const { edited } = answer;
+			const alarm = `${SCHEDULE_DUE}:${id}`;
+			const next = edited.next === null ? undefined : Date.parse(edited.next);
+			if (next !== undefined) {
+				const stillDueAt = schedule.next === null ? next : Date.parse(schedule.next);
+				await this.#lifecycle.jobs.push({
+					id: alarm,
+					fn: SCHEDULE_DUE,
+					time: Math.min(stillDueAt, next),
+					payload: { accountId },
+				});
+			}
+			await this.#changingOnDesk(schedule, () => {
+				this.ctx.storage.transactionSync(() => {
+					this.#schedules.keep(edited);
+					this.#rewordWaitingRun(edited);
+				});
+			});
+			if (next !== undefined) await this.#upkeep(this.#lifecycle.jobs.reschedule(alarm, next));
+			return { changed: viewOf(edited) };
+		});
+	}
+
+	#rewordWaitingRun(schedule: Schedule): void {
+		this.ctx.storage.kv.put(
+			"inbox",
+			this.#inbox().map((each) =>
+				"run" in each && each.run.schedule === schedule.id
+					? { ...each, run: runOf(schedule, each.run) }
+					: each,
+			),
+		);
+	}
+
+	runSchedule(accountId: string, id: string): Promise<ScheduleChange<"going"> | null> {
+		return this.#inScheduleLine(async () => {
+			await this.#open();
+			if (!this.#schedules.getListed(id)) return null;
+			if (await this.#lastRunGoing(id)) return { refused: "going" };
+			const schedule = this.#schedules.getListed(id);
+			if (!schedule) return null;
+			const now = Date.now();
+			const isDue = schedule.next !== null && Date.parse(schedule.next) <= now;
+			await this.#startRun(accountId, id, (handOver) =>
+				isDue
+					? this.#schedules.takeDueRun(id, now, handOver)
+					: this.#schedules.takeRunNow(id, now, handOver),
+			);
+			return { changed: viewOf(this.#schedules.get(id) ?? schedule) };
+		});
+	}
+
+	async #startRun(
+		accountId: string,
+		id: string,
+		take: (handOver: (run: ScheduledRun) => void) => ScheduledRun | undefined,
+	): Promise<{ rescheduleAt: number } | undefined> {
+		await this.#tellSchedulesHeldLater();
+		await this.#lifecycle.jobs.push({
+			id: INBOX,
+			fn: INBOX,
+			time: Date.now() + CARRY_ON_BUSY_MS,
+			payload: { accountId },
+		});
+		this.#inboxTried = null;
+		const run = take((given) =>
+			this.ctx.storage.kv.put("inbox", [...this.#inbox(), { accountId, run: given }]),
+		);
+		const following = this.#untilNextRun(id);
+		if (following) {
+			await this.#lifecycle.jobs.reschedule(`${SCHEDULE_DUE}:${id}`, following.rescheduleAt);
+		}
+		if (run) this.ctx.waitUntil(this.recover(accountId));
+		await this.#tellSchedulesHeldNow();
+		return following;
 	}
 
 	deleteSchedule(id: string): Promise<boolean> {
@@ -2708,7 +2815,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if ("going" in standing) return standing.going;
 		const notice = { id: pauseNoticeOf(run) };
 		const mayPause = standing.outcome === "failed";
+		const before = this.#schedules.get(id);
+		const mayChangeDesk = mayPause || (before !== undefined && pausedItself(before));
 		if (mayPause) await this.#tellWroteLater(notice);
+		if (mayChangeDesk) await this.#tellSchedulesHeldLater();
 		let told: Turn | undefined;
 		this.#schedules.settle(id, run, standing, new Date().toISOString(), (paused) => {
 			told = this.#pauseNotice(paused, run);
@@ -2721,6 +2831,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (told) this.#broadcast({ type: "turn", turn: told });
 		if (mayPause) await this.#tellWroteNow(notice);
+		if (mayChangeDesk) await this.#tellSchedulesHeldNow();
 		return undefined;
 	}
 
@@ -2806,31 +2917,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (Date.parse(next) > Date.now()) return { rescheduleAt: Date.parse(next) };
 				const workspace = await this.#workspace();
 				if (!workspace) return again;
-				const held = await workspace.holdSchedules(this.#botId, this.#schedules.holding());
+				const held = await workspace.holdSchedules(this.#botId, this.#schedulesHeld());
 				if (held === "not-a-member") return undefined;
 				const going = await this.#lastRunGoing(id);
 				if (going) {
 					this.#schedules.skipDueRun(id, Date.now(), going);
 					return this.#untilNextRun(id);
 				}
-				await this.#tellSchedulesHeldLater();
-				await this.#lifecycle.jobs.push({
-					id: INBOX,
-					fn: INBOX,
-					time: Date.now() + CARRY_ON_BUSY_MS,
-					payload: { accountId },
-				});
-				this.#inboxTried = null;
-				const run = this.#schedules.takeDueRun(id, Date.now(), (due) =>
-					this.ctx.storage.kv.put("inbox", [...this.#inbox(), { accountId, run: due }]),
+				return await this.#startRun(accountId, id, (handOver) =>
+					this.#schedules.takeDueRun(id, Date.now(), handOver),
 				);
-				const following = this.#untilNextRun(id);
-				if (following) {
-					await this.#lifecycle.jobs.reschedule(`${SCHEDULE_DUE}:${id}`, following.rescheduleAt);
-				}
-				if (run) this.ctx.waitUntil(this.recover(accountId));
-				await this.#tellSchedulesHeldNow();
-				return following;
 			} catch (error) {
 				console.error("Scheduled work that is due didn't start:", error);
 				return again;
@@ -4186,7 +4282,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					: bot
 						? { brief: { from: bot.name, text: turn.message } }
 						: {}),
-				...(turn.schedule && { noted: turn.message }),
+				...(turn.schedule && turn.schedule.asked !== turn.message && { noted: turn.message }),
 				action,
 				folder: `/work/${this.#botId}`,
 				readFrom: turn.read && turn.read.kind !== "app" ? refOf(turn.read) : null,
@@ -4853,7 +4949,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				turn = {
 					id,
 					pair: grant.pair,
-					...openingOf(received, together),
+					...openingOf(left.find((each) => receivedId(each) === id) ?? received, together),
 					...this.#reportsOnSchedule(received, together),
 					reply: "",
 					status: "running",

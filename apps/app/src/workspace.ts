@@ -198,6 +198,8 @@ import type {
 	BotActivity,
 	HandedOn,
 	HeldSchedules,
+	SchedulesOfBot,
+	DeskSchedule,
 	ReadPosition,
 	UnfinishedTask,
 	Verdict,
@@ -1338,6 +1340,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			botBehind: (worker) => this.#botBehind(worker),
 			workThread: (worker) =>
 				this.#workThreads.botOf(worker) && this.#tasks.workThreadOf(worker)?.id,
+			schedules: () => this.#pausedThemselves(),
 			activity: () => this.#activity(),
 			unread: () => this.#unread(),
 			recheckActivity: () => this.#recheckActivity(),
@@ -2493,16 +2496,30 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (member) this.#timeline.said(member, said);
 	}
 
-	async holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules> {
+	async holdSchedules(bot: string, schedules: SchedulesOfBot): Promise<HeldSchedules> {
 		if (!this.#member(bot)) return "not-a-member";
 		const { kv } = this.ctx.storage;
-		const before = kv.get<string[]>(SCHEDULES + bot)?.length ?? 0;
-		const all = [...kv.list<string[]>({ prefix: SCHEDULES })];
-		const total = all.reduce((sum, [, held]) => sum + held.length, schedules.length - before);
-		if (schedules.length > before && total > MAX_SCHEDULES) return "full";
-		if (schedules.length) kv.put(SCHEDULES + bot, schedules);
+		const { ids, pausedThemselves } = schedules;
+		const was = kv.get<SchedulesOfBot>(SCHEDULES + bot);
+		const before = was?.ids.length ?? 0;
+		const all = [...kv.list<SchedulesOfBot>({ prefix: SCHEDULES })];
+		const total = all.reduce((sum, [, held]) => sum + held.ids.length, ids.length - before);
+		if (ids.length > before && total > MAX_SCHEDULES) return "full";
+		if (ids.length) kv.put(SCHEDULES + bot, schedules);
 		else kv.delete(SCHEDULES + bot);
+		const isDeskAsBefore =
+			JSON.stringify(was?.pausedThemselves ?? []) === JSON.stringify(pausedThemselves);
+		if (!isDeskAsBefore) this.#desk.changed();
 		return "held";
+	}
+
+	#pausedThemselves(): DeskSchedule[] {
+		return [...this.ctx.storage.kv.list<SchedulesOfBot>({ prefix: SCHEDULES })].flatMap(
+			([key, { pausedThemselves }]) => {
+				const bot = key.slice(SCHEDULES.length);
+				return this.#member(bot) ? pausedThemselves.map((schedule) => ({ schedule, bot })) : [];
+			},
+		);
 	}
 
 	async #schedulesOf(bot: string): Promise<ScheduleView[] | undefined> {

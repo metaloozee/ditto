@@ -9,6 +9,7 @@ const DAY_MS = MINUTES_A_DAY * 60_000;
 const LONGEST_WAIT_DAYS = 64;
 const LEAP_CYCLE_DAYS = 4 * 365 + 1;
 export const LAST_DAY = 31;
+export const SCHEDULED_WORK_LENGTH = 2_000;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface RuleOrder {
@@ -76,7 +77,16 @@ function daysOf({
 	return { every, times };
 }
 
-export function readRule(order: RuleOrder): { rule: RepeatingRule } | { refused: string } {
+export const orderFor = (rule: RepeatingRule): RuleOrder => ({
+	every: rule.every,
+	...(rule.every === "week" && { weekdays: rule.weekdays }),
+	...(rule.every === "month" && { month_days: rule.monthDays }),
+	times: rule.times,
+});
+
+export function readRule(
+	order: RuleOrder,
+): { rule: RepeatingRule } | { refused: string; isTooOften?: true } {
 	if (!order.times.length || !order.times.every((time) => CLOCK.test(time))) {
 		return { refused: "Give each of times as a local time on the 24-hour clock, such as 09:00." };
 	}
@@ -84,6 +94,7 @@ export function readRule(order: RuleOrder): { rule: RepeatingRule } | { refused:
 	if (typeof rule === "string") return { refused: rule };
 	if (isTooOften(rule)) {
 		return {
+			isTooOften: true,
 			refused:
 				"Nothing was scheduled: a schedule runs at most once an hour, and these times are closer together. Tell the owner that, and offer times at least an hour apart.",
 		};

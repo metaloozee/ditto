@@ -153,6 +153,8 @@ it.each([
 	["GET", "bots/bot-ada/schedules"],
 	["POST", "bots/bot-ada/schedules/schedule-1/pause"],
 	["POST", "bots/bot-ada/schedules/schedule-1/resume"],
+	["POST", "bots/bot-ada/schedules/schedule-1/run"],
+	["PUT", "bots/bot-ada/schedules/schedule-1"],
 	["DELETE", "bots/bot-ada/schedules/schedule-1"],
 ])("refuses another account %s %s", async (method, path) => {
 	const answer = await send("bob", `ws-ada/${path}`, method);

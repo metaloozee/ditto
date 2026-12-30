@@ -9,7 +9,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Ring } from "loading-dev";
 import { type ReactNode, useId, useState } from "react";
 
-import type { ScheduleView } from "#/bot-rpc.ts";
+import type { ScheduleEdit, ScheduleView } from "#/bot-rpc.ts";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { ScheduleForm } from "#/components/schedule-form.tsx";
@@ -18,7 +18,6 @@ import { Card } from "#/components/ui/card.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { cn } from "#/lib/cn.ts";
-import type { ScheduleEdit } from "#/lib/schedule-draft.ts";
 import {
 	asSentence,
 	capitalised,

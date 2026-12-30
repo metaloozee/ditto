@@ -711,6 +711,16 @@ export interface TeamSchedules {
 	missing: Member[];
 }
 
+export interface SchedulesOfBot {
+	ids: string[];
+	pausedThemselves: ScheduleView[];
+}
+
+export interface DeskSchedule {
+	schedule: ScheduleView;
+	bot: string;
+}
+
 export type HeldSchedules = "held" | "full" | "not-a-member";
 
 export type ThreadRefused = { missing: true } | { refused: string };
@@ -1032,7 +1042,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	readsTogether(bot: string, turn: string, joined: string[]): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
-	holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules>;
+	holdSchedules(bot: string, schedules: SchedulesOfBot): Promise<HeldSchedules>;
 	schedules(): Promise<TeamSchedules>;
 	handedOnIn(bot: string, turn: string): HandedOn;
 	turnMoved(bot: string, activity: BotActivity): void;

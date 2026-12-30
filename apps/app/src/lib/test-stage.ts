@@ -60,7 +60,8 @@ export type HoldPoint =
 	| "at-limit"
 	| "finish"
 	| "schedule-list"
-	| "tell-wrote";
+	| "tell-wrote"
+	| "tell-schedules";
 
 export type ScheduleDue = { at?: string; alarmOnly?: boolean };
 

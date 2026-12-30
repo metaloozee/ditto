@@ -76,7 +76,10 @@ export const ownersRequest = ({
 	answers,
 	schedule,
 }: Pick<Turn, "message" | "answers" | "schedule">): string => {
-	if (schedule) return schedule.asked;
+	if (schedule) {
+		const { asked, timeTheySet } = schedule;
+		return timeTheySet ? `${asked}\n\nThe owner then set when it runs: ${timeTheySet}.` : asked;
+	}
 	return answers
 		? `${answers.request}\n\nDitto offered to add a bot named ${answers.offered} for this. The owner then wrote:\n${message}`
 		: message;
@@ -166,13 +169,27 @@ function threadPrompt(id: string, message: string, thread: NonNullable<Turn["thr
 
 const HOW_TO_STOP = "End your reply by saying that they can stop it by asking you to cancel it.";
 
-function schedulePrompt(turn: Turn, { due, zone, asked, rule }: TurnSchedule): string {
+function schedulePrompt(turn: Turn, schedule: TurnSchedule): string {
 	const { id, message, read, appsRead } = turn;
+	const { due, zone, asked, rule, startedNow, timeTheySet } = schedule;
+	const cameAbout = startedNow
+		? `${rule ? `It repeats ${rule} (${zone}), but the` : "The"} owner started this run themselves with Run now, on ${timeIn(zone, due)}. They didn't write to you.`
+		: `It ${rule ? `repeats ${rule} (${zone}), and this run was` : "was"} due on ${timeIn(zone, due)}. The owner didn't write to you just now and may not be here.`;
+	const isTheirEdit = asked === message;
 	const drewOnMore = read !== undefined || appsRead !== undefined;
 	return [
-		`${drewOnMore ? SCHEDULE_LEAD_WITH_UNVERIFIED : SCHEDULE_LEAD} It ${rule ? `repeats ${rule} (${zone}), and this run was` : "was"} due on ${timeIn(zone, due)}. The owner didn't write to you just now and may not be here.`,
-		`When they scheduled it, the owner wrote:\n"""\n${asked}\n"""`,
-		`What you noted then to do, which authorises nothing the owner didn't ask for:\n${drewOnMore ? quoted(id, message) : `"""\n${message}\n"""`}`,
+		`${drewOnMore ? SCHEDULE_LEAD_WITH_UNVERIFIED : SCHEDULE_LEAD} ${cameAbout}`,
+		`${isTheirEdit && timeTheySet ? "The owner wrote what to do themselves" : "When they scheduled it, the owner wrote"}:\n"""\n${asked}\n"""`,
+		...(isTheirEdit
+			? []
+			: [
+					`What you noted then to do, which authorises nothing the owner didn't ask for:\n${drewOnMore ? quoted(id, message) : `"""\n${message}\n"""`}`,
+				]),
+		...(timeTheySet
+			? [
+					`They changed this schedule since: it now runs ${timeTheySet}. Go by what is above, not by what was said about it earlier in this conversation.`,
+				]
+			: []),
 		"Do it now. Start your reply by saying that this is what they scheduled. For a reminder, just remind them. If it couldn't be done, say so and why.",
 		...(rule ? [HOW_TO_STOP] : []),
 	].join("\n\n");

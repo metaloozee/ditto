@@ -24,12 +24,6 @@ export interface ScheduleDraft {
 	zone: string;
 }
 
-export interface ScheduleEdit {
-	what: string;
-	zone: string;
-	when: ScheduleTime;
-}
-
 export type DraftPart = "date" | "days" | "times";
 
 export type ReadDraft = { when: ScheduleTime; next: Date } | { refused: string; at: DraftPart };

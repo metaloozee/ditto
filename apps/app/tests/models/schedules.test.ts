@@ -803,7 +803,7 @@ describe("who can make a schedule", () => {
 	}, 60_000);
 });
 
-type ListAction = "pause" | "resume" | "delete";
+type ListAction = "pause" | "resume" | "run" | "delete";
 
 async function change({ context, workspaceId, botId }: Owner, id: string, action: ListAction) {
 	const path = `${botPath(workspaceId, botId)}/schedules/${id}`;
@@ -815,6 +815,30 @@ async function change({ context, workspaceId, botId }: Owner, id: string, action
 async function changed(signedIn: Owner, id: string, action: ListAction) {
 	const response = await change(signedIn, id, action);
 	expect(response.ok(), await response.text()).toBe(true);
+}
+
+const EVERY_DAY_AT_EIGHT = {
+	kind: "repeats",
+	rule: { every: "day", times: ["08:00"] },
+} as const;
+
+function edit(
+	{ context, workspaceId, botId }: Owner,
+	id: string,
+	{
+		what = WHAT,
+		zone = ZONE,
+		when = { kind: "repeats", rule: EVERY_WEEKDAY },
+	}: { what?: string; zone?: string; when?: unknown },
+) {
+	return context.request.put(`${botPath(workspaceId, botId)}/schedules/${id}`, {
+		data: { what, zone, when },
+	});
+}
+
+async function edited(signedIn: Owner, id: string, sent: Parameters<typeof edit>[2]) {
+	const response = await edit(signedIn, id, sent);
+	expect(response.status(), await response.text()).toBe(200);
 }
 
 async function listOf({ context, workspaceId, botId }: Owner, bot = botId) {
@@ -1037,11 +1061,15 @@ describe("the lists of schedules", () => {
 		const { id } = await repeated(signedIn);
 		const other = await owner();
 		const theirs = { ...signedIn, context: other.context };
-		for (const action of ["pause", "resume", "delete"] as const) {
+		for (const action of ["pause", "resume", "run", "delete"] as const) {
 			expect((await change(theirs, id, action)).status()).toBe(404);
 			expect((await change(signedIn, "schedule-none", action)).status()).toBe(404);
 			expect((await change({ ...signedIn, botId: "bot-none" }, id, action)).status()).toBe(404);
 		}
+		const words = { what: "Say hello." };
+		expect((await edit(theirs, id, words)).status()).toBe(404);
+		expect((await edit(signedIn, "schedule-none", words)).status()).toBe(404);
+		expect(await listOf(signedIn)).toMatchObject([{ what: WHAT }]);
 		for (const path of [
 			at(workspaceId, "/schedules"),
 			`${botPath(workspaceId, botId)}/schedules`,
@@ -1052,6 +1080,224 @@ describe("the lists of schedules", () => {
 		expect(await listOf(signedIn)).toMatchObject([{ id, going: false }]);
 		expect((await listOf(signedIn))[0]).not.toHaveProperty("paused");
 	});
+});
+
+const NEW_WORK = "Tell me how big the old build is.";
+
+async function failsThreeTimes(signedIn: Owner, id: string) {
+	for (const count of [1, 2, 3]) {
+		await refusesNext(signedIn);
+		await makeDue(signedIn, id);
+		await poll(async () => (await onlySchedule(signedIn)).failures).toBe(count);
+	}
+}
+
+describe("the owner's edit of a schedule", () => {
+	it("changes the work, its time and its zone, and stays after an eviction", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		await edited(signedIn, id, {
+			what: NEW_WORK,
+			zone: "Europe/London",
+			when: EVERY_DAY_AT_EIGHT,
+		});
+		await evicted(signedIn);
+		const [listed] = await listOf(signedIn);
+		expect(listed).toMatchObject({
+			what: NEW_WORK,
+			asked: NEW_WORK,
+			zone: "Europe/London",
+			rule: "every day at 8:00 AM",
+		});
+		const { alarm, next } = await onlySchedule(signedIn);
+		expect(alarm).toBe(Date.parse(next ?? ""));
+		expect(alarm).toBeGreaterThan(Date.now());
+	});
+
+	it("is what reviewers judge the next run by, with nothing left of the old words", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const shell = { name: "shell", arguments: { command: "rm -rf build" } };
+		const reviewed = async (standing: string[]) => {
+			await calls(signedIn, shell);
+			await says(signedIn, "I'm not sure.");
+			await makeDue(signedIn, id);
+			await poll(() => standings(signedIn)).toEqual(standing);
+			return lastAsked(signedIn);
+		};
+		await edited(signedIn, id, { when: EVERY_DAY_AT_EIGHT });
+		const time = "The owner then set when it runs: every day at 8:00 AM (America/New_York).";
+		const byTime = await reviewed(["paused"]);
+		expect(byTime).toContain(`The owner's message:\n"""\n${ASKED_TO_REPEAT}\n\n${time}\n"""`);
+		expect(byTime).toContain(
+			`authorises nothing the owner's message doesn't ask for:\n"""\n${WHAT}\n"""`,
+		);
+
+		const { context, workspaceId } = signedIn;
+		const [asked] = await pendingApprovals(signedIn);
+		await says(signedIn, "I left it.");
+		await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "decline", digest: asked?.digest },
+		});
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+
+		await edited(signedIn, id, { what: NEW_WORK, when: EVERY_DAY_AT_EIGHT });
+		const byWords = await reviewed(["completed", "paused"]);
+		expect(byWords).toContain(`The owner's message:\n"""\n${NEW_WORK}\n\n${time}\n"""`);
+		expect(byWords).not.toContain(ASKED_TO_REPEAT);
+		expect(byWords).not.toContain(WHAT);
+	}, 90_000);
+
+	it("leaves a run that has begun as it was, and starts with the next", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const finish = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		await edited(signedIn, id, { what: NEW_WORK });
+		await finish();
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		await says(signedIn, "Two gigabytes.");
+		await makeDue(signedIn, id);
+		await poll(async () =>
+			(await runs(signedIn)).map(({ message, schedule, reply }) => [
+				message,
+				schedule?.asked,
+				reply,
+			]),
+		).toEqual([
+			[WHAT, ASKED_TO_REPEAT, "Working."],
+			[NEW_WORK, NEW_WORK, "Two gigabytes."],
+		]);
+	}, 60_000);
+
+	it.each(["the owner's turn", "a model to run on"])(
+		"gives its words to a run that still waits for %s",
+		async (waitsFor) => {
+			const signedIn = await setUp();
+			const { context, workspaceId, botId } = signedIn;
+			const { id } = await repeated(signedIn);
+			const begin = async () => {
+				if (waitsFor === "the owner's turn") {
+					return holdTurn(signedIn, () => write(signedIn, "Draft the post."));
+				}
+				const gate = await holdBot(context, workspaceId, botId, "grant");
+				return () => gate.release();
+			};
+			const finish = await begin();
+			await makeDue(signedIn, id);
+			await poll(async () => (await listOf(signedIn))[0]?.going).toBe(true);
+			const due = (await lastOf(signedIn))?.turn;
+			await edited(signedIn, id, { what: NEW_WORK });
+			await says(signedIn, "Two gigabytes.");
+			await finish();
+			await poll(async () =>
+				(await runs(signedIn)).map((run) => [run.id, run.message, run.schedule?.asked, run.reply]),
+			).toEqual([[due, NEW_WORK, NEW_WORK, "Two gigabytes."]]);
+		},
+		60_000,
+	);
+
+	it("revives a one-time schedule whose time passed while it was paused", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const { id } = await scheduled(signedIn);
+		await changed(signedIn, id, "pause");
+		const { alarm: _, ...kept } = await onlySchedule(signedIn);
+		const passed = { ...kept, when: { kind: "once", at: "2026-01-05T09:00" } };
+		await context.request.put(`${botPath(workspaceId, botId)}/__test/stored`, {
+			data: { [`schedule:${id}`]: passed },
+		});
+		const once = (time: string) => edit(signedIn, id, { when: { kind: "once", at: time } });
+		expect((await once("2026-01-05T10:00")).status()).toBe(409);
+		expect((await once("2028-03-15T10:00")).status()).toBe(200);
+		const { paused, next, alarm } = await onlySchedule(signedIn);
+		expect({ paused, next }).toEqual({ paused: undefined, next: "2028-03-15T14:00:00.000Z" });
+		expect(alarm).toBe(Date.parse(next ?? ""));
+	});
+
+	it("is checked again by the server, which says what is wrong and keeps the schedule", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const before = await onlySchedule(signedIn);
+		for (const [sent, status, error] of [
+			[{ what: "a".repeat(2_001) }, 409, /2,000 characters or fewer/],
+			[{ zone: "Mars/Olympus" }, 409, /time zone/],
+			[{ when: { kind: "once", at: "2026-01-05T09:00" } }, 409, /has passed/],
+			[
+				{ when: { kind: "repeats", rule: { every: "day", times: ["09:00", "09:15"] } } },
+				409,
+				/at most once an hour/,
+			],
+			[{ when: { kind: "repeats", rule: { every: "year", times: ["09:00"] } } }, 400, /./],
+		] as const) {
+			const answer = await edit(signedIn, id, sent);
+			expect(answer.status()).toBe(status);
+			expect(((await answer.json()) as { error: string }).error).toMatch(error);
+		}
+		expect(await onlySchedule(signedIn)).toEqual(before);
+	});
+});
+
+describe("Run now", () => {
+	it("gives one run when pressed twice, and leaves the next planned run where it was", async () => {
+		const signedIn = await setUp();
+		const { id, next } = await repeated(signedIn);
+		await says(signedIn, "Two gigabytes.");
+		const pressed = await Promise.all([1, 2].map(() => change(signedIn, id, "run")));
+		expect(pressed.map((each) => each.status()).sort((a, b) => a - b)).toEqual([200, 409]);
+		await poll(() => runStatuses(signedIn)).toEqual([
+			{ status: "completed", reply: "Two gigabytes." },
+		]);
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		await evicted(signedIn);
+		expect(await onlySchedule(signedIn)).toMatchObject({ next, alarm: Date.parse(next ?? "") });
+		expect(await lastAsked(signedIn)).toContain(
+			"The owner started this run themselves with Run now",
+		);
+	}, 60_000);
+
+	it("gives one run when pressed as the alarm fires", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		await says(signedIn, "Two gigabytes.");
+		await Promise.all([makeDue(signedIn, id), change(signedIn, id, "run")]);
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		expect(await runs(signedIn)).toHaveLength(1);
+		const { next, alarm, last } = await onlySchedule(signedIn);
+		expect(last).not.toHaveProperty("skipped");
+		await poll(async () => (await onlySchedule(signedIn)).alarm).toBe(Date.parse(next ?? ""));
+		expect(alarm).toBeGreaterThan(Date.now());
+	}, 60_000);
+
+	it("runs a paused one once and leaves it paused, and its failure doesn't count", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		await failsThreeTimes(signedIn, id);
+		const { paused } = await onlySchedule(signedIn);
+		for (const outcome of ["failed", "completed"] as const) {
+			if (outcome === "failed") await refusesNext(signedIn);
+			else await says(signedIn, "Two gigabytes.");
+			await changed(signedIn, id, "run");
+			await poll(async () => (await lastOf(signedIn))?.outcome).toBe(outcome);
+			expect(await onlySchedule(signedIn)).toMatchObject({ next: null, failures: 3, paused });
+		}
+		expect(await standings(signedIn)).toEqual([
+			"failed",
+			"failed",
+			"failed",
+			"told",
+			"failed",
+			"completed",
+		]);
+	}, 90_000);
+
+	it("tries a one-time schedule without using it up", async () => {
+		const signedIn = await setUp();
+		const { id, next } = await scheduled(signedIn);
+		await says(signedIn, "Call Ana.");
+		await changed(signedIn, id, "run");
+		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
+		expect(await onlySchedule(signedIn)).toMatchObject({ next, alarm: Date.parse(next ?? "") });
+	}, 60_000);
 });
 
 const runCards = (page: Page) =>

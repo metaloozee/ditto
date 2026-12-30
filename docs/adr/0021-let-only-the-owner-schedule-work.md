@@ -7,10 +7,13 @@ status: accepted
 A schedule starts a turn when the owner isn't there, possibly for months. Bots read pages, emails and files that others wrote, and any of those could ask for a schedule. One planted that way would keep running long after the text that caused it is forgotten. Decided in [spec #201](https://github.com/metaloozee/ditto/issues/201).
 
 - **No turn can make or cancel a schedule unless the owner's own message started it.** Other turns don't have those tools: not a scheduled one, and not one that a task or another bot started. This is enforced in code, not by the reviewer.
-- **A scheduled turn acts on the owner's original message**, which is stored with the schedule. Reviewers judge commands and app changes against it. When the owner edits the schedule, the edit becomes those words.
+- **A scheduled turn acts on the owner's original message**, which is stored with the schedule. Reviewers judge commands and app changes against it. When the owner edits what it does, the edit becomes those words, and the bot's note and what it had read go. When they change only the time, the original message and the bot's note stay as they were, because saving a time doesn't approve words the bot wrote. Either way the time they set is added to their words, since the original may name another one.
 - **It gets no extra permission.** Approvals wait for the owner, and **Allow once** never covers the next run. The owner's saved **Always allow** rules apply as in any turn, with the same limits ([ADR-0015](0015-review-bot-actions-before-they-run.md)).
 - **One run for each due time, and never a pile.** A repeated alarm runs once ([ADR-0018](0018-write-down-what-is-owed-before-acting.md)). After downtime there is one late run. While the last run is still going or waits for the owner, the next is skipped. A run that started a task or a work thread goes on until that has ended and been reported.
-- **Three failures in a row pause it.** Code tells the owner in the bot's conversation, since the model may be what failed. Waiting on a model limit, a skipped run and a run the owner stopped aren't failures, and only a run that completes, or the owner resuming the schedule, starts the count again. A run counts as failed too when all the work it handed on came to nothing.
+- **Three failures in a row pause it.** Code tells the owner in the bot's conversation, since the model may be what failed. Waiting on a model limit, a skipped run, a run the owner stopped and one they started with **Run now** aren't failures, and only a planned run that completes, or the owner resuming the schedule, starts the count again. A run counts as failed too when all the work it handed on came to nothing.
+
+- **The owner's changes never touch a run that has begun.** Pausing or deleting takes a run that still waits in line out of it, and an edit gives that run the new words: the owner has already replaced the old ones, so nothing should start on them.
+- **Run now is one more run, not the planned one early.** It works on a paused schedule and doesn't resume it.
 
 ## Alternatives considered
 

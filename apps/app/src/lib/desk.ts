@@ -5,6 +5,7 @@ import type {
 	DeskAction,
 	DeskApproval,
 	DeskReconnect,
+	DeskSchedule,
 	DeskSite,
 	Member,
 	TaskView,
@@ -14,6 +15,7 @@ import { approvalSchema } from "./approvals.ts";
 import { activitySchema } from "./bot-activity.ts";
 import { memberSchema } from "./bots.ts";
 import { reconnectSchema } from "./reconnects.ts";
+import { scheduleSchema } from "./schedules-api.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { actionSchema, taskViewSchema } from "./tasks.ts";
 
@@ -33,6 +35,7 @@ const frameSchema = z.object({
 		}),
 	),
 	reconnects: z.array(z.object({ request: reconnectSchema, ...subject })),
+	schedules: z.optional(z.array(z.object({ schedule: scheduleSchema, bot: z.string() }))),
 	activity: z.optional(z.record(z.string(), activitySchema)),
 	unread: z.optional(z.array(z.string())),
 	deleted: z.optional(z.array(memberSchema)),
@@ -44,6 +47,7 @@ export interface DeskFrame {
 	tasks: TaskView[];
 	actions: DeskAction[];
 	reconnects: DeskReconnect[];
+	schedules?: DeskSchedule[];
 	activity?: Record<string, BotActivity>;
 	unread?: string[];
 	deleted?: Member[];

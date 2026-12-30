@@ -3,7 +3,9 @@ import * as z from "zod/mini";
 import {
 	type LastRun,
 	type RepeatingRule,
+	type ScheduleEdit,
 	type SchedulePause,
+	type ScheduleTime,
 	type ScheduleView,
 	WEEKDAYS,
 } from "#/bot-rpc.ts";
@@ -24,6 +26,7 @@ const ruleSchema: z.ZodMiniType<RepeatingRule> = z.union([
 const lastRunSchema: z.ZodMiniType<LastRun> = z.object({
 	turn: z.string(),
 	due: z.string(),
+	startedNow: z.optional(z.literal(true)),
 	outcome: z.optional(z.enum(["completed", "failed", "stopped"])),
 	problem: z.optional(z.string()),
 	skipped: z.optional(
@@ -40,24 +43,33 @@ const pauseSchema: z.ZodMiniType<SchedulePause> = z.union([
 	z.object({ by: z.literal("failures"), at: z.string(), problem: z.optional(z.string()) }),
 ]);
 
+const timeSchema: z.ZodMiniType<ScheduleTime> = z.union([
+	z.object({ kind: z.literal("once"), at: z.string() }),
+	z.object({ kind: z.literal("repeats"), rule: ruleSchema }),
+]);
+
+export const scheduleEditSchema: z.ZodMiniType<ScheduleEdit> = z.object({
+	what: z.string(),
+	zone: z.string(),
+	when: timeSchema,
+});
+
 const viewFields = {
 	id: z.string(),
 	what: z.string(),
 	asked: z.string(),
 	zone: z.string(),
-	when: z.union([
-		z.object({ kind: z.literal("once"), at: z.string() }),
-		z.object({ kind: z.literal("repeats"), rule: ruleSchema }),
-	]),
+	when: timeSchema,
 	rule: z.optional(z.string()),
 	next: z.nullable(z.string()),
+	lastPlanned: z.optional(z.string()),
 	last: z.optional(lastRunSchema),
 	going: z.boolean(),
 	paused: z.optional(pauseSchema),
 	createdAt: z.string(),
 };
 
-const scheduleSchema: z.ZodMiniType<ScheduleView> = z.object(viewFields);
+export const scheduleSchema: z.ZodMiniType<ScheduleView> = z.object(viewFields);
 
 export const schedulesSchema = z.object({ schedules: z.array(scheduleSchema) });
 
@@ -86,8 +98,9 @@ export const readAllSchedules = (workspaceId: string): Promise<TeamSchedules | n
 
 async function changeSchedule(
 	path: string,
+	init: RequestInit = { method: "POST" },
 ): Promise<{ changed: ScheduleView } | { refused: string }> {
-	const response = await fetch(path, { method: "POST" }).catch(() => null);
+	const response = await fetch(path, init).catch(() => null);
 	const answer: unknown = await response?.json().catch(() => null);
 	const changed = response?.ok && scheduleSchema.safeParse(answer).data;
 	if (changed) return { changed };
@@ -99,6 +112,16 @@ export const pauseSchedule = (workspaceId: string, botId: string, id: string) =>
 
 export const resumeSchedule = (workspaceId: string, botId: string, id: string) =>
 	changeSchedule(`${botSchedulesPath(workspaceId, botId)}/${id}/resume`);
+
+export const runSchedule = (workspaceId: string, botId: string, id: string) =>
+	changeSchedule(`${botSchedulesPath(workspaceId, botId)}/${id}/run`);
+
+export const editSchedule = (workspaceId: string, botId: string, id: string, edit: ScheduleEdit) =>
+	changeSchedule(`${botSchedulesPath(workspaceId, botId)}/${id}`, {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(edit),
+	});
 
 export async function deleteSchedule(
 	workspaceId: string,

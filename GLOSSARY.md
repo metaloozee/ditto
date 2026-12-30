@@ -94,7 +94,7 @@ _Avoid_: Subagent, background job. “Thread” alone in documents, though the i
 
 **Schedule**
 
-Work the owner asked one bot to do at a later time, once or repeatedly, such as a reminder or a summary every weekday. In a conversation, only a turn the owner's own message started can make or cancel one. The owner can also pause, resume or delete one themselves. Pausing or deleting keeps a run that hasn't begun from starting, and leaves one that has alone. It keeps the owner's words, the time or the repeating rule, and the time zone it was asked for in. A rule names days of the week or month and local times, at least an hour apart. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A run is skipped, and noted, while the last one is still going: waiting to start, for the owner or for its model, or with a task or work thread it started unfinished. After downtime there is one late run. Three failed runs in a row pause the schedule, and the bot's conversation says so. A run the owner stopped neither counts nor breaks the row. A workspace holds up to 20 that are still to run or paused.
+Work the owner asked one bot to do at a later time, once or repeatedly, such as a reminder or a summary every weekday. In a conversation, only a turn the owner's own message started can make or cancel one. The owner can also edit, pause, resume, run or delete one themselves. An edit of what it does becomes the owner's words for it, and a run that hasn't begun uses them. Pausing or deleting keeps such a run from starting. None of these changes a run that has begun. **Run now** starts one run at once, also of a paused schedule, and leaves the planned ones as they were. It keeps the owner's words, the time or the repeating rule, and the time zone it was asked for in. A rule names days of the week or month and local times, at least an hour apart. When it's due it starts a **Turn** in that bot's conversation with the owner, which acts on those words and gets no extra permission. A run is skipped, and noted, while the last one is still going: waiting to start, for the owner or for its model, or with a task or work thread it started unfinished. After downtime there is one late run. Three failed runs in a row pause the schedule, and the bot's conversation says so. A run the owner stopped or started with Run now neither counts nor breaks the row. A workspace holds up to 20 that are still to run or paused.
 _Avoid_: Reminder as the general name, cron, automation, job
 
 **Task**
@@ -201,7 +201,7 @@ A file a bot publishes as the output of a task. The owner can open it after the 
 
 **Desk**
 
-The workspace owner’s inbox for every request from any bot that needs a decision. Each request also appears in the conversation it came from, and answering it in either place answers it in both.
+The workspace owner’s inbox for every request from any bot that needs a decision, and every **Schedule** that paused itself. Each request also appears in the conversation it came from, and answering it in either place answers it in both. A schedule that paused itself isn’t a request: no bot waits on it. It stays there with its reason until the owner resumes or deletes it.
 _Avoid_: Queue, notifications
 
 **Group thread**

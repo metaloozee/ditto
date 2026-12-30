@@ -3,7 +3,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { type ScheduleView, WEEKDAYS } from "#/bot-rpc.ts";
+import { type ScheduleEdit, type ScheduleView, WEEKDAYS } from "#/bot-rpc.ts";
 import { shake } from "#/components/form.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
@@ -26,7 +26,6 @@ import {
 	type HowOften,
 	readDraft,
 	type ScheduleDraft,
-	type ScheduleEdit,
 	takesAnotherTime,
 	withAnotherTime,
 	withHowOften,

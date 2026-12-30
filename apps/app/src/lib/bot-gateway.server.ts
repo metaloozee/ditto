@@ -9,11 +9,15 @@ import {
 	MESSAGE_LENGTH,
 	type MemoryMatch,
 	type Queued,
+	type EditRefusal,
+	type ScheduleChange,
 	type ScheduleView,
 	type Untrusted,
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
+import { SCHEDULED_WORK_LENGTH } from "./schedule-rules.ts";
+import { scheduleEditSchema } from "./schedules-api.ts";
 import type { HoldPoint } from "./test-stage.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
@@ -44,8 +48,8 @@ const scheduleDueSchema = z.object({
 	alarmOnly: z.optional(z.boolean()),
 });
 const HOLD_POINT =
-	/^\/__test\/(thread-start|carry-on|grant|at-limit|finish|schedule-list|tell-wrote)$/;
-const SCHEDULE = /^\/schedules\/([a-z0-9-]+)(\/pause|\/resume)?$/;
+	/^\/__test\/(thread-start|carry-on|grant|at-limit|finish|schedule-list|tell-wrote|tell-schedules)$/;
+const SCHEDULE = /^\/schedules\/([a-z0-9-]+)(\/pause|\/resume|\/run)?$/;
 const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
 const ZONE_LIMIT = 64;
@@ -59,8 +63,19 @@ const REFUSED = {
 
 const UNCHANGED_SCHEDULE = {
 	over: "It has no run left to pause. Delete it to take it off the list.",
-	passed: "Its time passed while it was paused. Delete it, or ask the bot for a new time.",
+	passed: "Its time passed while it was paused. Edit it to choose a later one.",
+	going: "Its last run isn’t over yet, so no other one started.",
 } as const;
+
+const UNSAVED_EDIT: Record<EditRefusal, string> = {
+	words: `Say what the bot should do, in ${SCHEDULED_WORK_LENGTH.toLocaleString("en-US")} characters or fewer.`,
+	zone: "Choose a time zone.",
+	time: "Enter a date and a time.",
+	rule: "Choose the days and times it runs.",
+	often: "A schedule runs at most once an hour. Keep its times at least an hour apart.",
+	passed: "That time has passed. Choose a later one.",
+	over: "Its run has already begun, so it can’t be changed.",
+};
 
 export const noSuchBot = () => Response.json({ error: "No such bot" }, { status: 404 });
 
@@ -190,14 +205,32 @@ async function schedulesRoute(
 		return Response.json({ schedules }, { headers: { "cache-control": "no-store" } });
 	}
 	const [, id, action] = SCHEDULE.exec(path) ?? [];
-	if (!id || method !== (action ? "POST" : "DELETE")) return undefined;
+	const isEdit = !action && method === "PUT";
+	if (!id || (!isEdit && method !== (action ? "POST" : "DELETE"))) return undefined;
 	const noSuchSchedule = () => Response.json({ error: "No such schedule" }, { status: 404 });
+	if (isEdit) {
+		const sent = scheduleEditSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const edited: Awaited<ReturnType<BotRpc["editSchedule"]>> = await bot.editSchedule(
+			accountId,
+			id,
+			sent.data,
+		);
+		if (!edited) return noSuchSchedule();
+		return "refused" in edited
+			? Response.json({ error: UNSAVED_EDIT[edited.refused] }, { status: 409 })
+			: Response.json(edited.changed);
+	}
 	if (!action) {
 		const isDeleted: boolean = await bot.deleteSchedule(id);
 		return isDeleted ? new Response(null, { status: 204 }) : noSuchSchedule();
 	}
-	const answer: Awaited<ReturnType<BotRpc["pauseSchedule"]>> =
-		action === "/pause" ? await bot.pauseSchedule(id) : await bot.resumeSchedule(accountId, id);
+	const answer: ScheduleChange<keyof typeof UNCHANGED_SCHEDULE> | null =
+		action === "/pause"
+			? await bot.pauseSchedule(id)
+			: action === "/run"
+				? await bot.runSchedule(accountId, id)
+				: await bot.resumeSchedule(accountId, id);
 	if (!answer) return noSuchSchedule();
 	return "refused" in answer
 		? Response.json({ error: UNCHANGED_SCHEDULE[answer.refused] }, { status: 409 })

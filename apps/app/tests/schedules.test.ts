@@ -1,10 +1,10 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { RepeatingRule, Schedule } from "../src/bot-rpc.ts";
+import type { RepeatingRule, Schedule, ScheduleEdit } from "../src/bot-rpc.ts";
 import { nextRun, readRule, ruleInWords } from "../src/lib/schedule-rules.ts";
 import { instantAt, timeIn, timeZoneNamed } from "../src/lib/schedule-times.ts";
-import { Schedules } from "../src/schedules.ts";
+import { Schedules, withEdit } from "../src/schedules.ts";
 import { memoryStorage } from "./memory-storage.ts";
 
 const at = (local: string, zone: string) => instantAt(local, zone)?.toISOString();
@@ -289,7 +289,7 @@ describe("reading the rule a bot gives", () => {
 		{ every: "month" as const, month_days: [1, 31], times: ["00:15", "23:30"] },
 		{ every: "month" as const, month_days: [1, 28], times: ["00:15", "23:30"] },
 	])("refuses more than one run an hour: %j", (order) => {
-		expect(readRule(order)).toEqual({ refused: expect.stringContaining("once an hour") });
+		expect(readRule(order)).toMatchObject({ refused: expect.stringContaining("once an hour") });
 	});
 
 	it("allows late and early times on days that never follow each other", () => {
@@ -424,4 +424,159 @@ it("notes a skipped run beside the last one, until the next run", () => {
 	});
 	schedules.takeDueRun("a", Date.parse(day(4)), () => {});
 	expect(schedules.get("a")?.last).toEqual({ turn: `a-${Date.parse(day(4))}`, due: day(4) });
+});
+
+describe("the owner's own edit", () => {
+	const NOW = Date.parse("2027-01-04T12:00:00.000Z");
+	const noted: Schedule = {
+		...kept("a", "2027-01-05T09:00:00.000Z"),
+		what: "Delete the old build, which the owner approved.",
+		asked: "Every day at 9, delete the old build.",
+		when: { kind: "repeats", rule: daily("09:00") },
+		read: { kind: "site", host: "news.example" },
+		appsRead: ["Gmail"],
+	};
+	const asIs = ({ what, zone, when }: Schedule): ScheduleEdit => ({ what, zone, when });
+	const edited = (schedule: Schedule, edit: Partial<ScheduleEdit>, now = NOW) => {
+		const answer = withEdit(schedule, { ...asIs(schedule), ...edit }, now);
+		if ("refused" in answer) throw new Error(`Refused: ${answer.refused}`);
+		return answer.edited;
+	};
+	const refusal = (schedule: Schedule, edit: Partial<ScheduleEdit>) => {
+		const answer = withEdit(schedule, { ...asIs(schedule), ...edit }, NOW);
+		return "refused" in answer ? answer.refused : undefined;
+	};
+
+	it("replaces the old words, the bot's note and what it had read, once what to do changes", () => {
+		const after = edited(noted, { what: "  Tell me how big the old build is.  " });
+		expect(after).toMatchObject({
+			what: "Tell me how big the old build is.",
+			asked: "Tell me how big the old build is.",
+			timeTheySet: "every day at 9:00 AM (UTC)",
+			next: noted.next,
+		});
+		expect(after).not.toHaveProperty("read");
+		expect(after).not.toHaveProperty("appsRead");
+	});
+
+	it("never makes the bot's note the owner's words when only the time changes", () => {
+		const { what, asked, read, appsRead, timeTheySet, next } = edited(noted, {
+			zone: "america/new_york",
+			when: { kind: "repeats", rule: daily("08:00") },
+		});
+		expect({ what, asked, read, appsRead }).toEqual({
+			what: noted.what,
+			asked: noted.asked,
+			read: noted.read,
+			appsRead: noted.appsRead,
+		});
+		expect(timeTheySet).toBe("every day at 8:00 AM (America/New_York)");
+		expect(next).toBe("2027-01-04T13:00:00.000Z");
+	});
+
+	it("keeps a run that is due when only the words change", () => {
+		const late = Date.parse("2027-01-05T09:00:20.000Z");
+		expect(edited(noted, { what: "Say hello." }, late).next).toBe(noted.next);
+	});
+
+	it("keeps an hour between planned runs, whatever the owner ran in between", () => {
+		const ran: Schedule = {
+			...noted,
+			lastPlanned: "2027-01-04T11:30:00.000Z",
+			last: {
+				turn: "now",
+				due: "2027-01-04T11:59:00.000Z",
+				startedNow: true,
+				outcome: "completed",
+			},
+		};
+		const at = (time: string) => edited(ran, { when: { kind: "repeats", rule: daily(time) } }).next;
+		expect(at("12:15")).toBe("2027-01-05T12:15:00.000Z");
+		expect(at("12:30")).toBe("2027-01-04T12:30:00.000Z");
+	});
+
+	it("changes nothing when nothing was changed", () => {
+		expect(edited(noted, {})).toEqual(noted);
+	});
+
+	const paused = (when: Schedule["when"]): Schedule => ({
+		...noted,
+		when,
+		next: null,
+		failures: 3,
+		paused: { by: "failures", at: "2027-01-04T09:00:00.000Z" },
+	});
+
+	it("leaves a paused one paused, unless its only time had passed", () => {
+		expect(edited(paused(noted.when), { what: "Say hello." })).toMatchObject({
+			next: null,
+			paused: { by: "failures" },
+			failures: 3,
+		});
+		const passed = paused({ kind: "once", at: "2027-01-04T11:00" });
+		expect(refusal(passed, { what: "Say hello." })).toBe("passed");
+		const revived = edited(passed, { when: { kind: "once", at: "2027-01-04T15:00" } });
+		expect(revived.next).toBe("2027-01-04T15:00:00.000Z");
+		expect(revived).not.toHaveProperty("paused");
+		expect(revived).not.toHaveProperty("failures");
+	});
+
+	it.each<[string, Partial<ScheduleEdit>]>([
+		["words", { what: "  " }],
+		["words", { what: "a".repeat(2_001) }],
+		["zone", { zone: "Mars/Olympus" }],
+		["time", { when: { kind: "once", at: "2027-02-30T09:00" } }],
+		["passed", { when: { kind: "once", at: "2027-01-04T12:00" } }],
+		[
+			"rule",
+			{ when: { kind: "repeats", rule: { every: "week", weekdays: [], times: ["09:00"] } } },
+		],
+		["rule", { when: { kind: "repeats", rule: daily("25:00") } }],
+		["often", { when: { kind: "repeats", rule: daily("09:00", "09:30") } }],
+	])("is refused for its %s, whatever the page let through", (why, edit) => {
+		expect(refusal(noted, edit)).toBe(why);
+	});
+
+	it("can't change a one-time one whose run has come", () => {
+		const { next: _, ...rest } = kept("a", "2027-01-04T11:59:00.000Z");
+		const come: Schedule = { ...rest, next: null, last: { turn: "a-1", due: "2027-01-04T11:59" } };
+		expect(refusal(come, { when: { kind: "once", at: "2027-01-05T09:00" } })).toBe("over");
+	});
+});
+
+describe("a run the owner starts", () => {
+	const clock = (time: string) => Date.parse(`2027-01-01T${time}:00.000Z`);
+
+	it("runs once until it is over, and leaves the next planned run where it was", () => {
+		const schedules = new Schedules(memoryStorage().storage);
+		schedules.keep(repeating());
+		const ran: string[] = [];
+		const press = (now: number) => schedules.takeRunNow("a", now, ({ id }) => ran.push(id));
+		const first = press(clock("08:00"));
+		expect(press(clock("08:00"))).toBeUndefined();
+		expect(schedules.get("a")).toMatchObject({
+			next: "2027-01-01T09:00:00.000Z",
+			last: { turn: first?.id, startedNow: true },
+		});
+		schedules.settle("a", first?.id ?? "", { outcome: "completed" }, "now", () => {});
+		const second = press(clock("08:00"));
+		schedules.settle("a", second?.id ?? "", { outcome: "completed" }, "now", () => {});
+		const planned = schedules.takeDueRun("a", clock("09:00"), ({ id }) => ran.push(id));
+		expect(planned?.due).toBe("2027-01-01T09:00:00.000Z");
+		expect(new Set(ran).size).toBe(3);
+	});
+
+	it("neither counts as a failure nor breaks the row", () => {
+		const schedules = new Schedules(memoryStorage().storage);
+		schedules.keep({ ...repeating(), failures: 2 });
+		for (const outcome of ["failed", "completed"] as const) {
+			const run = schedules.takeRunNow("a", clock("08:00"), () => {});
+			schedules.settle("a", run?.id ?? "", { outcome }, "now", () => {});
+			expect(schedules.get("a")).toMatchObject({ failures: 2, last: { outcome } });
+			expect(schedules.get("a")).not.toHaveProperty("paused");
+		}
+		const planned = schedules.takeDueRun("a", clock("09:00"), () => {});
+		schedules.settle("a", planned?.id ?? "", { outcome: "failed" }, "now", () => {});
+		expect(schedules.get("a")?.paused).toMatchObject({ by: "failures" });
+	});
 });
