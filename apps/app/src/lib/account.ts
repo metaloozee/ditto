@@ -14,8 +14,15 @@ export const getAccount = createServerFn({ method: "GET" }).handler(
 	},
 );
 
+const hasSession = createIsomorphicFn()
+	.server(async () => {
+		const { auth } = await import("./auth.server.ts");
+		return Boolean(await auth.api.getSession({ headers: getRequestHeaders() }));
+	})
+	.client(async () => Boolean((await authClient.getSession()).data));
+
 export async function redirectIfSignedIn() {
-	if (await getAccount()) throw redirect({ to: "/", replace: true });
+	if (await hasSession()) throw redirect({ to: "/", replace: true });
 }
 
 export const getLastUsedMethod = createIsomorphicFn()
