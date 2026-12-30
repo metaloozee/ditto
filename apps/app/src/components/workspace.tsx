@@ -915,7 +915,7 @@ function FaceRow({
 				>
 					{name}
 				</span>
-				{isUnread && <span className="sr-only">, {NEW_MESSAGES.toLowerCase()}, </span>}
+				{isUnread && <span className="sr-only">{NEW_MESSAGES}</span>}
 				{line && (
 					<span dir="auto" className="max-w-full truncate text-caption text-ink/70">
 						{line}
@@ -1295,7 +1295,12 @@ function PhoneTrigger({ desk, hasUnread }: { desk?: DeskLink; hasUnread: boolean
 				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-ground" />
 			)}
 			{hasUnread && (
-				<UnreadDot className="pointer-events-none absolute end-0 bottom-0 ring-2 ring-ground" />
+				<UnreadDot
+					className={cn(
+						"pointer-events-none absolute ring-2 ring-ground",
+						pending > 0 ? "-end-1 -bottom-2" : "end-0 bottom-0",
+					)}
+				/>
 			)}
 		</div>
 	);

@@ -1,7 +1,7 @@
 import {
 	Alert02Icon,
 	ArrowDown01Icon,
-	HandIcon,
+	Clock01Icon,
 	PauseCircleIcon,
 	Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -31,7 +31,6 @@ import {
 	onceAt,
 	type ScheduleNews,
 	scheduleNews,
-	skippedInWords,
 	whenInWords,
 	zoneInWords,
 } from "#/lib/schedule-words.ts";
@@ -217,9 +216,9 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 	);
 }
 
-const NEWS_MARKS: Record<ScheduleNews["kind"], { icon?: typeof HandIcon; className: string }> = {
+const NEWS_MARKS: Record<ScheduleNews["kind"], { icon?: typeof Clock01Icon; className: string }> = {
 	running: { className: "text-accent" },
-	waiting: { icon: HandIcon, className: "text-ink" },
+	skipped: { icon: Clock01Icon, className: "text-ink/70" },
 	paused: { icon: PauseCircleIcon, className: "text-ink/70" },
 	failed: { icon: Alert02Icon, className: "text-danger" },
 };
@@ -268,7 +267,6 @@ function ScheduleRow<Shown extends ScheduleView>({
 		["When", when],
 		["Next run", next],
 		["Last run", lastRunInWords(schedule, now)],
-		["Skipped", skippedInWords(schedule, now)?.replace("Skipped ", "")],
 	] as const;
 	return (
 		<li className="-mx-2">

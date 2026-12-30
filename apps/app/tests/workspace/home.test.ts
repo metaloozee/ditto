@@ -1426,22 +1426,22 @@ describe("the schedules preview", () => {
 			["Analyst", "Failed"],
 		]) {
 			await open
-				.getByRole("button", { name: new RegExp(`^${name}, new messages,.*${state}`) })
+				.getByRole("button", { name: new RegExp(`^${name} New messages .*${state}`) })
 				.waitFor();
 		}
-		const ditto = open.getByRole("button", { name: /^Ditto, new messages/ });
+		const ditto = open.getByRole("link", { name: /^Ditto New messages/ });
 		await ditto.click();
 		await ditto.waitFor({ state: "detached" });
 
 		const rail = await preview("unread, collapsed");
-		await rail.getByRole("button", { name: /^Writer, new messages/ }).waitFor();
-		expect(await rail.getByRole("button", { name: /^Analyst, new messages/ }).count()).toBe(0);
-		await rail.getByTitle("New messages").last().waitFor();
+		await rail.getByRole("button", { name: /^Writer New messages/ }).waitFor();
+		expect(await rail.getByRole("button", { name: /^Analyst New messages/ }).count()).toBe(0);
+		await rail.getByTitle("New messages").first().waitFor();
 
 		for (const state of ["unread, bots closed", "unread, bots closed, collapsed"]) {
 			const closed = await preview(state);
-			await closed.getByRole("button", { name: /^Bots.*New messages$/, expanded: false }).waitFor();
-			await closed.getByTitle("New messages").waitFor();
+			await closed.getByRole("button", { name: /New messages$/, expanded: false }).waitFor();
+			await closed.getByTitle("New messages").first().waitFor();
 		}
 		const read = await preview("all read");
 		await read.getByRole("button", { name: /^Writer/ }).waitFor();
@@ -1455,7 +1455,7 @@ describe("the schedules preview", () => {
 			exact: true,
 		});
 		await trigger.click();
-		await page.getByRole("button", { name: /^Writer, new messages/ }).waitFor();
+		await page.getByRole("button", { name: /^Writer New messages/ }).waitFor();
 	});
 
 	it.each([
@@ -1497,7 +1497,9 @@ describe("the schedules preview", () => {
 		const page = await preview("panel: every state");
 		await page.getByText("Paused after three failed runs in a row. Gmail didn’t answer.").waitFor();
 		await page.getByText("Paused since Thu, Dec 24, 5:00 PM").waitFor();
-		await page.getByText("Waiting for you").waitFor();
+		await page
+			.getByText("Skipped today, 9:00 AM, because the last run was waiting for you.")
+			.waitFor();
 		const passed = page.getByRole("button", { name: /Paused, and its time has passed/ });
 		await passed.click();
 		const buttons = page.getByRole("listitem").filter({ has: passed }).getByRole("button");

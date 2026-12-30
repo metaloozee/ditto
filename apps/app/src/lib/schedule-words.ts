@@ -104,20 +104,15 @@ export function lastRunInWords({ last, zone, going }: ScheduleView, now: number)
 }
 
 export type ScheduleNews = {
-	kind: "running" | "waiting" | "paused" | "failed";
+	kind: "running" | "skipped" | "paused" | "failed";
 	words: string;
 };
 
 export function scheduleNews(schedule: ScheduleView, now: number): ScheduleNews[] {
 	const { going, last, paused, zone } = schedule;
 	const news: ScheduleNews[] = [];
-	if (going) {
-		news.push(
-			last?.skipped?.because === "owner"
-				? { kind: "waiting", words: "Waiting for you" }
-				: { kind: "running", words: "Running now" },
-		);
-	}
+	const skipped = skippedInWords(schedule, now);
+	if (going) news.push({ kind: "running", words: "Running now" });
 	if (paused?.by === "failures") {
 		const why = paused.problem ? ` ${asSentence(paused.problem)}` : "";
 		news.push({ kind: "failed", words: `Paused after three failed runs in a row.${why}` });
@@ -135,6 +130,7 @@ export function scheduleNews(schedule: ScheduleView, now: number): ScheduleNews[
 			words: `The last run failed, ${momentInWords(last.due, zone, now)}.${why}`,
 		});
 	}
+	if (skipped) news.push({ kind: "skipped", words: skipped });
 	return news;
 }
 
