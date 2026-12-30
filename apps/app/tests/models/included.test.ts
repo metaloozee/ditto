@@ -82,6 +82,9 @@ const toolTurn = (model: string, accountId: string) =>
 			"start_work_thread",
 			"message_work_thread",
 			"stop_work_thread",
+			"schedule",
+			"list_schedules",
+			"cancel_schedule",
 			"missing_app",
 		],
 	}));
