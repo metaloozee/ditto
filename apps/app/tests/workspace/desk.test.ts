@@ -327,7 +327,11 @@ describe("the Desk (#113)", () => {
 		await says(signedIn, "Writer", "It stays unpushed.");
 		expect((await answer(signedIn, asked, "decline", "desk")).status).toBe(200);
 		for (const on of [page, other]) await row(on).getByText("New messages").waitFor();
-		await row(page).getByText("Ship the launch post").waitFor({ state: "detached" });
+		await poll(async () => (await turnFor(signedIn, writer, "Ship the launch post"))?.status).toBe(
+			"completed",
+		);
+		await row(page).getByText("Working").waitFor({ state: "detached" });
+		await row(page).getByText("Ship the launch post").waitFor();
 
 		await failNextWorkersAiRequest({ status: 400, account: accountId });
 		await post(context, workspaceId, writer, "Draw the launch hero");
@@ -340,6 +344,7 @@ describe("the Desk (#113)", () => {
 		for (const on of [page, other]) {
 			await row(on).getByText("Failed").waitFor({ state: "detached" });
 			await row(on).getByText("New messages").waitFor({ state: "detached" });
+			await row(on).getByText("Draw the launch hero").waitFor({ state: "detached" });
 		}
 
 		const notLatest = await context.request.post(
