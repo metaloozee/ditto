@@ -699,6 +699,12 @@ export interface ThreadDelivery extends ThreadPost {
 	caughtUp?: number;
 }
 
+export interface HandedOn {
+	going?: "owner" | "handed-on";
+	failed?: string;
+	reports: string[];
+}
+
 export type HeldSchedules = "held" | "full" | "not-a-member";
 
 export type ThreadRefused = { missing: true } | { refused: string };
@@ -1016,6 +1022,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules>;
+	handedOnIn(bot: string, turn: string): HandedOn;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
 	timeline(knownRevision?: string): Promise<TimelineRead>;

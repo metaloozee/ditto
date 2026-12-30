@@ -1391,6 +1391,35 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 		expect(workspace.tasks.get(id)?.state).toBe("failed");
 	});
 
+	it("says whether work a scheduled run handed on still goes on, and whether it came to nothing", () => {
+		const workspace = new Workspace();
+		const answer = workspace.order(DITTO, "ada", { id: "run", message: "Compare" });
+		if (!("assigned" in answer)) throw new Error(answer.refused);
+		const work = () => workspace.tasks.handedOnIn(DITTO, "run");
+		const deliverAll = () => {
+			for (const delivery of workspace.tasks.deliveries()) workspace.deliver(delivery);
+		};
+		const stops = () => {
+			for (const turn of workspace.turns("received").filter(({ checks }) => !checks)) {
+				workspace.begin(turn);
+				workspace.end(turn, "");
+			}
+		};
+		expect(work()).toEqual({ going: "handed-on", reports: [] });
+		expect(workspace.tasks.handedOnIn(DITTO, "another run")).toEqual({ reports: [] });
+		deliverAll();
+		stops();
+		expect(work()).toMatchObject({ going: "handed-on", failed: "Compare" });
+		deliverAll();
+		expect(work()).toEqual({ failed: "Compare", reports: [expect.any(String)] });
+		workspace.tasks.retry(DITTO, answer.assigned.id, DITTO);
+		expect(work()).toMatchObject({ going: "handed-on" });
+		expect(work()).not.toHaveProperty("failed");
+		workspace.tasks.cancel(answer.assigned.id);
+		expect(work()).not.toHaveProperty("going");
+		expect(work()).not.toHaveProperty("failed");
+	});
+
 	it("gives a stalled task back at most as often as it may", () => {
 		const workspace = new Workspace();
 		const answer = workspace.order(DITTO, "ada", { id: "message", message: "Compare" });

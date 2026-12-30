@@ -195,6 +195,7 @@ import type {
 	Team,
 	StopLoss,
 	BotActivity,
+	HandedOn,
 	HeldSchedules,
 	UnfinishedTask,
 	Verdict,
@@ -2495,6 +2496,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (schedules.length) kv.put(SCHEDULES + bot, schedules);
 		else kv.delete(SCHEDULES + bot);
 		return "held";
+	}
+
+	handedOnIn(bot: string, turn: string): HandedOn {
+		return this.#member(bot) ? this.#tasks.handedOnIn(bot, turn) : { reports: [] };
 	}
 
 	turnMoved(bot: string, activity: BotActivity): void {
