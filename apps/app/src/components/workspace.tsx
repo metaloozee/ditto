@@ -269,6 +269,8 @@ export function WorkspaceView({
 	timeline,
 	apps,
 	openedThread,
+	unread,
+	botsClosed,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -307,9 +309,12 @@ export function WorkspaceView({
 	timeline?: TimelineLink;
 	apps?: AppsLink;
 	openedThread?: OpenedThread;
+	unread?: readonly string[];
+	botsClosed?: boolean;
 }) {
 	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
+	const hasUnread = Boolean(unread?.length);
 	const panelShown = panelOpen && !openedThread;
 	const panel = {
 		open: panelShown,
@@ -343,6 +348,7 @@ export function WorkspaceView({
 			overlay={overlay}
 			dock={dock}
 			desk={desk}
+			hasUnread={hasUnread}
 			onSteer={onSteer}
 			draft={draft}
 			onDiscard={onDiscard}
@@ -381,6 +387,8 @@ export function WorkspaceView({
 					threads={threads}
 					timeline={timeline}
 					apps={apps}
+					unread={unread}
+					botsClosed={botsClosed}
 					away={Boolean(thread || desk?.open || timeline?.open || apps?.open)}
 				/>
 				<SidebarInset className="h-dvh overflow-hidden">
@@ -390,7 +398,7 @@ export function WorkspaceView({
 					{main ? (
 						<div className="flex h-full min-h-0 flex-col">
 							<div className="relative h-16 shrink-0 md:hidden">
-								<PhoneTrigger desk={desk} />
+								<PhoneTrigger desk={desk} hasUnread={hasUnread} />
 							</div>
 							<div className="min-h-0 flex-1">{main}</div>
 						</div>
@@ -455,6 +463,8 @@ function WorkspaceSidebar({
 	threads,
 	timeline,
 	apps,
+	unread = [],
+	botsClosed = false,
 	away,
 }: {
 	account: Account;
@@ -471,6 +481,8 @@ function WorkspaceSidebar({
 	threads?: ThreadLinks;
 	timeline?: TimelineLink;
 	apps?: AppsLink;
+	unread?: readonly string[];
+	botsClosed?: boolean;
 	away: boolean;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
@@ -535,6 +547,7 @@ function WorkspaceSidebar({
 								name={name}
 								caption="Chief of Staff"
 								activity={activity?.[chiefId]}
+								isUnread={unread.includes(chiefId)}
 							/>
 						</SidebarMenuButton>
 						<SidebarPinAction />
@@ -565,9 +578,11 @@ function WorkspaceSidebar({
 				{Boolean(bots?.length) && (
 					<SidebarSection
 						id="bots"
+						startsClosed={botsClosed}
 						label="Bots"
 						count={bots?.length}
 						state={mostUrgent((bots ?? []).map((bot) => activity?.[bot.id]?.state))}
+						hasUnread={bots?.some((bot) => unread.includes(bot.id))}
 						note={full ? `Your team is full at ${MAX_SPECIALISTS}` : undefined}
 						action={
 							onCreateBot && !full ? { label: "New bot", onClick: newBot.openForm } : undefined
@@ -590,6 +605,7 @@ function WorkspaceSidebar({
 											name={bot.name}
 											caption={bot.role}
 											activity={activity?.[bot.id]}
+											isUnread={unread.includes(bot.id)}
 										/>
 									</SidebarMenuButton>
 								</SidebarMenuItem>
@@ -706,6 +722,7 @@ export function ConversationPane({
 	overlay,
 	dock,
 	desk,
+	hasUnread = false,
 	onSteer,
 	draft,
 	onDiscard,
@@ -728,6 +745,7 @@ export function ConversationPane({
 	overlay?: React.ReactNode;
 	dock?: React.ReactNode;
 	desk?: DeskLink;
+	hasUnread?: boolean;
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
@@ -769,7 +787,7 @@ export function ConversationPane({
 					<MessagesSkeleton className="w-full max-w-2xl justify-end pb-6" />
 				</div>
 				<ProgressiveFade from="top" layers={HEADER_FADE} />
-				{leave ?? <PhoneTrigger desk={desk} />}
+				{leave ?? <PhoneTrigger desk={desk} hasUnread={hasUnread} />}
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">
 					{header ?? (
 						<>
@@ -857,32 +875,54 @@ function StateIcon({ state }: { state: BotState }) {
 	);
 }
 
+const NEW_MESSAGES = "New messages";
+
+function UnreadDot({ className, ...props }: React.ComponentProps<"span">) {
+	return (
+		<span
+			aria-hidden
+			title={NEW_MESSAGES}
+			className={cn("size-3 shrink-0 rounded-full bg-ink", className)}
+			{...props}
+		/>
+	);
+}
+
 function FaceRow({
 	face,
 	name,
 	caption,
 	activity,
+	isUnread = false,
 }: {
 	face: React.ReactNode;
 	name: string;
 	caption?: string;
 	activity?: ShownActivity;
+	isUnread?: boolean;
 }) {
 	const line = activity?.about ?? caption;
 	return (
 		<>
-			<span className="size-10 shrink-0 *:size-full!">{face}</span>
+			<span className="relative size-10 shrink-0">
+				<span className="block size-full *:size-full!">{face}</span>
+				{isUnread && <UnreadDot className="absolute end-0 bottom-0 ring-2 ring-ground" />}
+			</span>
 			<span className="grid min-w-0 flex-1 justify-items-start">
-				<span dir="auto" className="max-w-full truncate font-medium">
+				<span
+					dir="auto"
+					className={cn("max-w-full truncate font-medium", isUnread && "font-semibold")}
+				>
 					{name}
 				</span>
+				{isUnread && <span className="sr-only">, {NEW_MESSAGES.toLowerCase()}, </span>}
 				{line && (
 					<span dir="auto" className="max-w-full truncate text-caption text-ink/70">
 						{line}
 					</span>
 				)}
 			</span>
-			{activity && <StateIcon state={activity.state} />}
+			{activity && !(isUnread && activity.state === "done") && <StateIcon state={activity.state} />}
 		</>
 	);
 }
@@ -996,6 +1036,8 @@ function SidebarSection({
 	label,
 	count = 0,
 	state,
+	hasUnread = false,
+	startsClosed = false,
 	note,
 	action,
 	children,
@@ -1004,11 +1046,13 @@ function SidebarSection({
 	label: string;
 	count?: number;
 	state?: BotState;
+	hasUnread?: boolean;
+	startsClosed?: boolean;
 	note?: string;
 	action?: { label: string; onClick: () => void };
 	children: React.ReactNode;
 }) {
-	const [open, setOpen] = React.useState(() => getSectionOpen(id));
+	const [open, setOpen] = React.useState(() => !startsClosed && getSectionOpen(id));
 	const change = (next: boolean) => {
 		setOpen(next);
 		document.cookie = `sidebar_${id}=${next}; path=/; max-age=31536000; samesite=lax`;
@@ -1020,12 +1064,12 @@ function SidebarSection({
 			render={<SidebarGroup className="pt-4 pb-0" />}
 		>
 			<SidebarGroupLabel
-				className="group/section relative h-6 w-full cursor-pointer touch-manipulation gap-1 px-1 after:absolute after:inset-x-0 after:-inset-y-1 group-data-[collapsible=icon]:opacity-100 group-data-[collapsible=icon]:*:not-data-divider:hidden hover:text-ink max-md:h-10"
+				className="group/section relative h-6 w-full cursor-pointer touch-manipulation gap-1 px-1 after:absolute after:inset-x-0 after:-inset-y-1 group-data-[collapsible=icon]:opacity-100 group-data-[collapsible=icon]:*:not-data-on-rail:hidden hover:text-ink max-md:h-10"
 				render={<Collapsible.Trigger />}
 			>
 				<span
 					aria-hidden
-					data-divider
+					data-on-rail
 					className="mx-2 mt-1 hidden w-full self-start border-t border-ink/12 group-data-[collapsible=icon]:block"
 				/>
 				<span>{label}</span>
@@ -1039,7 +1083,18 @@ function SidebarSection({
 						{count}
 					</span>
 				)}
-				{!open && state && <StateIcon state={state} />}
+				{!open && state && !(hasUnread && state === "done") && <StateIcon state={state} />}
+				{!open && hasUnread && (
+					<>
+						<span data-on-rail className="sr-only">
+							{NEW_MESSAGES}
+						</span>
+						<UnreadDot
+							data-on-rail
+							className="group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:inset-x-0 group-data-[collapsible=icon]:-top-0.5 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:ring-2 group-data-[collapsible=icon]:ring-ground"
+						/>
+					</>
+				)}
 			</SidebarGroupLabel>
 			{action && (
 				<SidebarGroupAction
@@ -1225,17 +1280,22 @@ function PanelTrigger({
 	);
 }
 
-function PhoneTrigger({ desk }: { desk?: DeskLink }) {
+function PhoneTrigger({ desk, hasUnread }: { desk?: DeskLink; hasUnread: boolean }) {
 	const pending = desk?.pending ?? 0;
+	const news = [
+		pending > 0 && `${requests(pending)} waiting on the Desk`,
+		hasUnread && NEW_MESSAGES,
+	].filter(Boolean);
 	return (
 		<div className="absolute start-2 top-4 z-10 md:hidden">
 			<SidebarTrigger
-				aria-label={
-					pending > 0 ? `Toggle Sidebar · ${requests(pending)} waiting on the Desk` : undefined
-				}
+				aria-label={news.length > 0 ? `Toggle Sidebar · ${news.join(" · ")}` : undefined}
 			/>
 			{pending > 0 && (
 				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-ground" />
+			)}
+			{hasUnread && (
+				<UnreadDot className="pointer-events-none absolute end-0 bottom-0 ring-2 ring-ground" />
 			)}
 		</div>
 	);
