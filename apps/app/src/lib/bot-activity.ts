@@ -10,14 +10,14 @@ export const activitySchema: z.ZodMiniType<BotActivity> = z.object({
 	seen: z.optional(z.literal(true)),
 });
 
-export type BotState = "waiting" | "failed" | "working" | "done" | "paused";
+export type BotState = "waiting" | "failed" | "working" | "paused";
 
 export interface ShownActivity {
 	state: BotState;
 	about?: string;
 }
 
-const MOST_URGENT_FIRST: readonly BotState[] = ["waiting", "failed", "working", "done", "paused"];
+const MOST_URGENT_FIRST: readonly BotState[] = ["waiting", "failed", "working", "paused"];
 
 export const mostUrgent = (states: readonly (BotState | undefined)[]) =>
 	MOST_URGENT_FIRST.find((state) => states.includes(state));
@@ -25,14 +25,11 @@ export const mostUrgent = (states: readonly (BotState | undefined)[]) =>
 function stateOf({ status, seen }: BotActivity): BotState | undefined {
 	if (status === "running") return "working";
 	if (status === "paused" || status === "interrupted") return "paused";
-	if (seen || status === "stopped") return undefined;
-	return status === "failed" ? "failed" : "done";
+	return status === "failed" && !seen ? "failed" : undefined;
 }
 
-export const isUnseen = (activity: BotActivity | undefined): activity is BotActivity => {
-	const state = activity && stateOf(activity);
-	return state === "done" || state === "failed";
-};
+export const isUnseen = (activity: BotActivity | undefined): activity is BotActivity =>
+	activity !== undefined && stateOf(activity) === "failed";
 
 export function shownActivity(
 	activity: Readonly<Record<string, BotActivity>>,

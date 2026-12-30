@@ -6,7 +6,6 @@ import {
 	ArrowDown01Icon,
 	BotIcon,
 	BubbleChatAddIcon,
-	CheckmarkCircle02Icon,
 	HandIcon,
 	PauseCircleIcon,
 	Logout01Icon,
@@ -850,7 +849,6 @@ const STATES: Record<
 	waiting: { name: "Waiting for you", icon: HandIcon, className: "text-ink" },
 	failed: { name: "Failed", icon: Alert02Icon, className: "text-danger" },
 	working: { name: "Working", className: "text-accent" },
-	done: { name: "Finished, not seen yet", icon: CheckmarkCircle02Icon, className: "text-ink" },
 	paused: { name: "Paused", icon: PauseCircleIcon, className: "text-ink/50" },
 };
 
@@ -922,7 +920,7 @@ function FaceRow({
 					</span>
 				)}
 			</span>
-			{activity && !(isUnread && activity.state === "done") && <StateIcon state={activity.state} />}
+			{activity && <StateIcon state={activity.state} />}
 		</>
 	);
 }
@@ -1083,7 +1081,7 @@ function SidebarSection({
 						{count}
 					</span>
 				)}
-				{!open && state && !(hasUnread && state === "done") && <StateIcon state={state} />}
+				{!open && state && <StateIcon state={state} />}
 				{!open && hasUnread && (
 					<>
 						<span data-on-rail className="sr-only">

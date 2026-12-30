@@ -1602,6 +1602,7 @@ function Home() {
 			bots={bots}
 			activeBot={specialist?.id}
 			activity={shownActivity(desk.activity, desk.waiting, isRead ? botId : undefined)}
+			unread={desk.unread.filter((bot) => !isRead || bot !== botId)}
 			onSelectBot={(id) => show({ bot: id })}
 			onApproachBot={openConversation}
 			threads={threads.links}
