@@ -22,7 +22,8 @@ const hasSession = createIsomorphicFn()
 	.client(async () => Boolean((await authClient.getSession()).data));
 
 export async function redirectIfSignedIn() {
-	if (await hasSession()) throw redirect({ to: "/", replace: true });
+	const confirmedSignedIn = await hasSession().catch(() => false);
+	if (confirmedSignedIn) throw redirect({ to: "/", replace: true });
 }
 
 export const getLastUsedMethod = createIsomorphicFn()

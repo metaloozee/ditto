@@ -105,7 +105,7 @@ it("locks the challenge after three incorrect codes across independent browsers"
 	await expect(session(another.context)).resolves.toBeNull();
 });
 
-it.each([
+const codeForms = [
 	{
 		form: "/sign-in",
 		sent: "/email-otp/send-verification-otp",
@@ -116,7 +116,25 @@ it.each([
 		sent: "/email-code/sign-up/send",
 		requestCode: (page: Page) => requestSignUpCode(page, { ...names, email: newAddress() }),
 	},
-])(
+];
+
+it.each(codeForms)(
+	"asks for the code on $form when the session can't be read",
+	async ({ requestCode }) => {
+		const { page } = await newVisitor();
+		let failedReads = 0;
+		await page.route("**/api/auth/get-session", (route) => {
+			failedReads++;
+			return route.abort();
+		});
+
+		await requestCode(page);
+
+		expect(failedReads).toBeGreaterThan(0);
+	},
+);
+
+it.each(codeForms)(
 	"downloads home from $form only once a code is sent, without reading an account",
 	async ({ sent, requestCode }) => {
 		const { page } = await newVisitor();
