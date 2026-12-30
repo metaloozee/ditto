@@ -1482,14 +1482,14 @@ describe("the schedules preview", () => {
 
 		await act("Delete").focus();
 		await page.keyboard.press("Enter");
-		await page.getByText(/A run that has started still finishes/).waitFor();
+		await page.getByText(/A run is going now\. Deleting the schedule stops it/).waitFor();
 		await expect
 			.poll(() => isFocused(page.getByRole("button", { name: "Keep schedule" })))
 			.toBe(true);
 		await page.keyboard.press("Enter");
 		await expect.poll(() => isFocused(act("Delete"))).toBe(true);
 		await page.keyboard.press("Enter");
-		await page.getByRole("button", { name: "Delete schedule" }).click();
+		await page.getByRole("button", { name: "Stop run and delete" }).click();
 		await act("Delete").waitFor({ state: "detached" });
 		expect(await row(page, SUPPORT).count()).toBe(0);
 	});

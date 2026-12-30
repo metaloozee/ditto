@@ -69,7 +69,7 @@ function useLiveDoors<Shown extends ScheduleView>({
 			run: settle(runSchedule),
 		},
 		onSave: settle<[ScheduleEdit]>(editSchedule),
-		onDelete: settle(deleteSchedule),
+		onDelete: settle<[boolean]>(deleteSchedule),
 	});
 	return { here, now, doors, sheets };
 }

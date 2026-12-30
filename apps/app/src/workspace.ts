@@ -235,6 +235,7 @@ const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
 const MAX_EVIDENCE_BYTES = 8 * 1024 ** 2;
 
 const NOT_A_MEMBER = "This bot is not a member of the workspace.";
+const TURN_WAS_STOPPED = "The owner stopped this turn, so nothing more is handed on.";
 const NO_RESULT = "There is no result to check in this turn.";
 
 const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
@@ -2321,6 +2322,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#stopTooDeep(self, order, turn);
 			return { refused: why };
 		}
+		if (this.#stoppedTurns.has(turn.id)) return { refused: TURN_WAS_STOPPED };
 		return this.#deliverAfter(() =>
 			!this.#member(requester) || (draft.bot && !this.#member(draft.bot.id))
 				? { refused: `${order.bot} is no longer on the team.` }
@@ -2337,6 +2339,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#deliverAfter(() => {
 			const requester = this.#member(bot);
 			if (!requester || !chiefOfStaff) return { refused: NOT_A_MEMBER };
+			if (this.#stoppedTurns.has(turn.id)) return { refused: TURN_WAS_STOPPED };
 			return this.ctx.storage.transactionSync(() => {
 				const started = this.#tasks.assign({
 					order: { ...order, bot: WORK_THREAD_NAME },
@@ -2550,6 +2553,38 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	handedOnIn(bot: string, turn: string): HandedOn {
 		return this.#member(bot) ? this.#tasks.handedOnIn(bot, turn) : { reports: [] };
+	}
+
+	async stopHandedOn(bot: string, turn: string): Promise<string[]> {
+		if (!this.#member(bot)) return [];
+		this.#stoppedTurns.add(turn);
+		return this.#deliverAfter(() => {
+			const { cancelled, reports, withdrawn } = this.ctx.storage.transactionSync(() => {
+				const stopped = this.#tasks.stopHandedOn(bot, turn);
+				return { ...stopped, withdrawn: this.#withdrawApprovalsOf(stopped.cancelled) };
+			});
+			if (cancelled.length) this.#desk.changed();
+			this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+			return reports;
+		});
+	}
+
+	async withdrawRequestsOf(bot: string, turns: string[]): Promise<void> {
+		if (!this.#member(bot)) return;
+		await this.#tellLater();
+		const { kv } = this.ctx.storage;
+		const withdrawn = this.ctx.storage.transactionSync(() => {
+			for (const [key, site] of allUnder<BlockedSite>(kv, "blocked:")) {
+				if (site.bot === bot && turns.includes(site.task) && site.status === "pending") {
+					kv.delete(key);
+				}
+			}
+			return this.#withdrawApprovals(
+				(each) => each.bot === bot && turns.includes(each.turn ?? each.task),
+			);
+		});
+		this.#desk.changed();
+		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
 	}
 
 	turnMoved(bot: string, activity: BotActivity): void {
@@ -4978,24 +5013,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#withdrawApprovalsOf(tasks: string[]): ActionApproval[] {
-		const { kv } = this.ctx.storage;
 		return this.ctx.storage.transactionSync(() => {
 			const cancelled = tasks.flatMap((task) => this.#tasks.actionKeys(task));
 			this.#reconnects.drop(
 				({ bot, turn, status }) => status === "waiting" && this.#tasks.isCancelled(bot, turn),
 			);
 			this.#commandWaits.drop(({ bot, turn }) => this.#tasks.isCancelled(bot, turn));
-			return this.#approvals()
-				.filter(
-					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),
-				)
-				.map((each): ActionApproval => {
-					const withdrawn = { ...each, status: "withdrawn" } as const;
-					kv.put(`approval:${each.id}`, withdrawn);
-					kv.put(`tellApproval:${each.id}`, withdrawn);
-					return withdrawn;
-				});
+			return this.#withdrawApprovals((each) => cancelled.includes(each.task));
 		});
+	}
+
+	#withdrawApprovals(isEnded: (approval: ActionApproval) => boolean): ActionApproval[] {
+		const { kv } = this.ctx.storage;
+		return this.#approvals()
+			.filter((each) => ["pending", "approved"].includes(each.status) && isEnded(each))
+			.map((each): ActionApproval => {
+				const withdrawn = { ...each, status: "withdrawn" } as const;
+				kv.put(`approval:${each.id}`, withdrawn);
+				kv.put(`tellApproval:${each.id}`, withdrawn);
+				return withdrawn;
+			});
 	}
 
 	evict(): void {

@@ -255,6 +255,7 @@ const SCHEDULE_DUE = "schedule-due";
 const SCHEDULES_HELD = "schedules-held";
 
 const SCHEDULES_SETTLED = "schedules-settled";
+const STOP_RUN = "stop-run";
 
 const SAID = "said";
 
@@ -1366,6 +1367,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (job.fn === SCHEDULES_HELD) return this.#inScheduleLine(() => this.#tellSchedulesHeld());
 		if (job.fn === SCHEDULES_SETTLED) return this.#inScheduleLine(() => this.#settleSchedules());
+		if (job.fn === STOP_RUN) return this.#stopRun(job.id.slice(STOP_RUN.length + 1));
 		if (job.fn === SETTLE_KEPT) return this.#settleKeptAgain();
 		if (job.fn === SAID) {
 			const said = saidToBotSchema.safeParse(payload);
@@ -2246,7 +2248,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const id of turns) {
 			const turnId = this.#turnReading(id);
 			const turn = this.ctx.storage.kv.get<Turn>(`turn:${turnId}`);
-			if (turn && !turn.assignment && !turn.result && !turn.thread) continue;
+			const isOwnersOwn =
+				turn && !turn.assignment && !turn.result && !turn.thread && !turn.schedule;
+			if (isOwnersOwn) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
 			if (this.#running?.id === turnId) this.#abort(this.#running);
 			if (turn?.status === "paused" || turn?.status === "interrupted") {
@@ -2745,13 +2749,58 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return following;
 	}
 
-	deleteSchedule(id: string): Promise<boolean> {
+	deleteSchedule(
+		id: string,
+		{ stopsRun }: { stopsRun: boolean },
+	): Promise<"deleted" | "run-begun" | null> {
 		return this.#inScheduleLine(async () => {
-			if (!this.#schedules.getListed(id)) return false;
+			await this.#open();
+			if (!this.#schedules.getListed(id)) return null;
+			const isGoing = (await this.#lastRunGoing(id)) !== undefined;
 			await this.#tellSchedulesHeldLater();
+			const run = this.#schedules.get(id)?.last?.turn;
+			const hasBegun = () => isGoing && !this.#waitingRuns().includes(id);
+			if (run && stopsRun && isGoing) await this.#stopRunLater(run);
+			if (hasBegun() && !stopsRun) return "run-begun";
+			const stops = hasBegun() ? run : undefined;
 			await this.#dropSchedule(id);
-			return true;
+			if (run && isGoing) {
+				const isStopped = !stops || (await this.#stopRun(stops)) === undefined;
+				if (isStopped) await this.#upkeep(this.#lifecycle.jobs.cancel(`${STOP_RUN}:${run}`));
+			}
+			return "deleted";
 		});
+	}
+
+	#stopRunLater(run: string): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${STOP_RUN}:${run}`,
+			fn: STOP_RUN,
+			time: Date.now() + CARRY_ON_BUSY_MS,
+		});
+	}
+
+	async #stopRun(run: string): Promise<LifecycleJobOutcome> {
+		try {
+			await this.#open();
+			const { kv } = this.ctx.storage;
+			if (!(await this.#isOver(run))) await this.withdraw([run]);
+			const workspace = await this.#workspace();
+			if (!workspace) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+			const stopped = [run];
+			for (const report of await workspace.stopHandedOn(this.#botId, run)) {
+				const reading = this.#turnReading(report);
+				const turn = kv.get<Turn>(`turn:${reading}`);
+				if (turn && (!turn.reportsOnSchedule || (await this.#isOver(reading)))) continue;
+				await this.withdraw([report]);
+				stopped.push(reading);
+			}
+			await workspace.withdrawRequestsOf(this.#botId, stopped);
+			return undefined;
+		} catch (error) {
+			console.error("A deleted schedule's run may still go on:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		}
 	}
 
 	#untilNextRun(id: string): { rescheduleAt: number } | undefined {

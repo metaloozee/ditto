@@ -19,6 +19,7 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { capitalised } from "#/lib/capitalised.ts";
 import { cn } from "#/lib/cn.ts";
+import { RUN_HAS_BEGUN } from "#/lib/schedule-rules.ts";
 import {
 	asSentence,
 	FAILURES_SPELLED,
@@ -65,12 +66,13 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 }: Clock & {
 	changes: Changes<Shown>;
 	onSave: (schedule: Shown, edit: ScheduleEdit) => Answer;
-	onDelete: (schedule: Shown) => Answer;
+	onDelete: (schedule: Shown, stopsRun: boolean) => Answer;
 	startsWith?: { sheet: "edit" | "delete"; schedule: Shown };
 }): { doors: ScheduleDoors<Shown>; sheets: ReactNode } {
 	const [busy, setBusy] = useState<ScheduleDoors["busy"]>();
 	const [asked, setAsked] = useState<
-		{ schedule: Shown; from: Element | null; within?: HTMLElement | null } | undefined
+		| { schedule: Shown; from: Element | null; within?: HTMLElement | null; hasBegunSince?: true }
+		| undefined
 	>(startsWith && { schedule: startsWith.schedule, from: null });
 	const [open, setOpen] = useState(startsWith?.sheet);
 	const [deleting, setDeleting] = useState(false);
@@ -88,6 +90,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	const tellRefused = (description: string) =>
 		toast({ id: "schedule-refused", state: "error", message: "Nothing changed", description });
 	const name = asked?.schedule.what ?? "";
+	const stopsRun = asked && (asked.hasBegunSince ?? hasBegunRun(asked.schedule));
 	const make = (change: Change, schedule: Shown) => {
 		if (busy) return;
 		setBusy({ id: schedule.id, change });
@@ -133,9 +136,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 					onOpenChange={close}
 					finalFocus={backTo}
 					title={`Delete “${name}”?`}
-					description={`It won’t run again. ${
-						asked && hasBegunRun(asked.schedule) ? "A run that has started still finishes. " : ""
-					}What it already wrote stays in the conversation. You can’t undo this.`}
+					description="It won’t run again. What it already wrote stays in the conversation. You can’t undo this."
 					actions={
 						<>
 							<Button
@@ -144,22 +145,37 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 								onClick={() => {
 									if (!asked) return;
 									setDeleting(true);
-									void onDelete(asked.schedule).then((refused) => {
+									void onDelete(asked.schedule, stopsRun === true).then((refused) => {
 										setDeleting(false);
+										if (refused === RUN_HAS_BEGUN) {
+											return setAsked({ ...asked, hasBegunSince: true });
+										}
 										if (refused) return tellRefused(refused);
 										close();
 										toast({ message: "Schedule deleted", state: "success" });
 									});
 								}}
 							>
-								Delete schedule
+								{stopsRun ? "Stop run and delete" : "Delete schedule"}
 							</Button>
 							<Button variant="ghost" autoFocus onClick={close}>
 								Keep schedule
 							</Button>
 						</>
 					}
-				/>
+				>
+					{stopsRun && (
+						<p role="alert" className="flex gap-2 rounded-lg bg-ink/6 p-3 text-pretty">
+							<HugeiconsIcon
+								icon={Alert02Icon}
+								aria-hidden
+								className="relative top-0.5 size-4 shrink-0 text-danger"
+							/>
+							A run is going now. Deleting the schedule stops it, with any work it handed on, and it
+							may leave things half done.
+						</p>
+					)}
+				</TaskSheet>
 			</>
 		),
 	};

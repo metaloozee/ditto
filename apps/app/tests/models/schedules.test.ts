@@ -894,6 +894,12 @@ async function changed(signedIn: Owner, id: string, action: ListAction) {
 	expect(response.ok(), await response.text()).toBe(true);
 }
 
+async function deletedWithRun({ context, workspaceId, botId }: Owner, id: string) {
+	const path = `${botPath(workspaceId, botId)}/schedules/${id}?stops-run`;
+	const response = await context.request.delete(path);
+	expect(response.status(), await response.text()).toBe(204);
+}
+
 const EVERY_DAY_AT_EIGHT = {
 	kind: "repeats",
 	rule: { every: "day", times: ["08:00"] },
@@ -1031,7 +1037,7 @@ describe("the lists of schedules", () => {
 		expect((await listOf(signedIn))[0]).not.toHaveProperty("paused");
 	}, 90_000);
 
-	it("show a run that is going, which pausing and deleting leave alone", async () => {
+	it("show a run that is going, which pausing leaves alone", async () => {
 		const signedIn = await setUp();
 		const { id } = await repeated(signedIn);
 		const finishFirst = await holdTurn(signedIn, () => makeDue(signedIn, id));
@@ -1043,17 +1049,107 @@ describe("the lists of schedules", () => {
 		await finishFirst();
 		await poll(async () => (await listOf(signedIn))[0]?.last?.outcome).toBe("completed");
 		expect(await listOf(signedIn)).toMatchObject([{ going: false, paused: { by: "owner" } }]);
+	}, 90_000);
 
-		await changed(signedIn, id, "resume");
-		const finishSecond = await holdTurn(signedIn, () => makeDue(signedIn, id));
-		await changed(signedIn, id, "delete");
+	it("delete one whose run is going only when told to stop it, and then stop the run", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const finish = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		const refused = await change(signedIn, id, "delete");
+		expect(refused.status()).toBe(409);
+		expect(await listOf(signedIn)).toMatchObject([{ id, going: true }]);
+		await deletedWithRun(signedIn, id);
 		expect(await listOf(signedIn)).toEqual([]);
-		await finishSecond();
-		await poll(async () => (await runStatuses(signedIn)).at(-1)).toEqual({
-			status: "completed",
-			reply: "Working.",
+		await poll(async () => (await runStatuses(signedIn)).at(-1)?.status).toBe("stopped");
+		await finish();
+		await says(signedIn, "Still here.");
+		await write(signedIn, "Are you there?");
+		expect((await runStatuses(signedIn)).map(({ status }) => status)).toEqual(["stopped"]);
+	}, 90_000);
+
+	it("take what a deleted schedule's run asked the owner off the Desk", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			const { id } = await repeated(signedIn);
+			await calls(signedIn, { name: "shell", arguments: { command: "rm -rf build" } });
+			await says(signedIn, "I'm not sure.");
+			await makeDue(signedIn, id);
+			await poll(() => standings(signedIn)).toEqual(["paused"]);
+			await poll(async () => (await pendingApprovals(signedIn)).length).toBe(1);
+			await deletedWithRun(signedIn, id);
+			await poll(() => standings(signedIn)).toEqual(["stopped"]);
+			expect(await pendingApprovals(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 120_000);
+
+	it("stop the work thread a deleted schedule's run started, which reports nothing", async () => {
+		const signedIn = await setUp();
+		const { accountId, context, workspaceId } = signedIn;
+		const { id } = await repeated(signedIn);
+		await replyToNextTurnOf(
+			"Ditto",
+			{
+				calls: [
+					{ name: "start_work_thread", arguments: { title: "Prices", brief: "Compare prices." } },
+				],
+			},
+			accountId,
+		);
+		await replyToNextTurnOf("Ditto", { deltas: ["It's under way."] }, accountId);
+		await replyToNextTurnOf(
+			WORK_THREAD_NAME,
+			{ deltas: ["Acme is cheapest."], hold: true },
+			accountId,
+		);
+		await makeDue(signedIn, id);
+		await poll(() => runStatuses(signedIn)).toEqual([
+			{ status: "completed", reply: "It's under way." },
+		]);
+		const threads = async () => {
+			const response = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=task:"),
+			);
+			const tasks = (await response.json()) as Record<string, { state: string }>;
+			return Object.values(tasks).map(({ state }) => state);
+		};
+		await poll(threads).toEqual(["running"]);
+		await deletedWithRun(signedIn, id);
+		await poll(threads).toEqual(["cancelled"]);
+		await releaseWorkersAiTurn(accountId);
+		await says(signedIn, "Still here.");
+		await write(signedIn, "Are you there?");
+		expect((await turns(signedIn)).filter(({ result }) => result)).toEqual([]);
+	}, 90_000);
+
+	it("stop the turn that reads the report of a deleted schedule's run, for good", async () => {
+		const signedIn = await setUp();
+		const { accountId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const by = (bot: string, reply: Parameters<typeof replyToNextTurnOf>[1]) =>
+			replyToNextTurnOf(bot, reply, accountId);
+		await by("Ditto", {
+			calls: [
+				{ name: "start_work_thread", arguments: { title: "Prices", brief: "Compare prices." } },
+			],
 		});
-		expect(await listOf(signedIn)).toEqual([]);
+		await by("Ditto", { deltas: ["It's under way."] });
+		await by(WORK_THREAD_NAME, { deltas: ["Acme is cheapest."] });
+		await by("Ditto", { deltas: ["Reading it."], hold: true });
+		await makeDue(signedIn, id);
+		await poll(async () => (await turns(signedIn)).at(-1)?.reply).toBe("Reading it.");
+		await deletedWithRun(signedIn, id);
+		const reports = async () =>
+			(await turns(signedIn)).filter(({ result }) => result).map(({ status }) => status);
+		await poll(reports).toEqual(["stopped"]);
+		await releaseWorkersAiTurn(accountId);
+		await says(signedIn, "Still here.");
+		await write(signedIn, "Are you there?");
+		expect(await reports()).toEqual(["stopped"]);
 	}, 90_000);
 
 	it("drop a one-time schedule once its run is over, which can't be paused after it began", async () => {
@@ -1504,6 +1600,24 @@ describe("schedules on the page", () => {
 		await card.getByText("The old build is gone.").waitFor();
 		await settings.reload();
 		await settings.getByText("No schedules yet").waitFor();
+	}, 90_000);
+
+	it("warns when a run begins while the owner is deleting, and stops it once they go on", async () => {
+		const signedIn = await setUp(IN_NEW_YORK);
+		const { id } = await repeated(signedIn);
+		const page = await signedIn.context.newPage();
+		await open(page, "/settings");
+		await page.getByRole("link", { name: "Schedules" }).click();
+		await page.getByRole("button", { name: WHAT, expanded: false }).click();
+		await act(page.getByRole("region", { name: "Ditto", exact: true }), "Delete").click();
+		const finish = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		await page.getByRole("button", { name: "Delete schedule" }).click();
+		await page.getByText(/A run is going now/).waitFor();
+		expect(await listOf(signedIn)).toHaveLength(1);
+		await page.getByRole("button", { name: "Stop run and delete" }).click();
+		await page.getByText("No schedules yet").waitFor();
+		await poll(async () => (await runStatuses(signedIn)).at(-1)?.status).toBe("stopped");
+		await finish();
 	}, 90_000);
 
 	it("says why one paused itself on its newest card, and resumes it there", async () => {

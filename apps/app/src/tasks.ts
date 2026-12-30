@@ -260,6 +260,21 @@ export class Tasks {
 		};
 	}
 
+	stopHandedOn(bot: string, turn: string): { cancelled: string[]; reports: string[] } {
+		return this.#storage.transactionSync(() => {
+			const own = this.#all().filter(
+				({ authority, parent }) => !parent && authority.bot === bot && authority.turn === turn,
+			);
+			const cancelled = own.flatMap(({ id }) => this.cancel(id));
+			const { reports } = this.handedOnIn(bot, turn);
+			for (const report of reports) {
+				this.#end(report);
+				this.#storage.kv.delete(`taskDelivery:${report}`);
+			}
+			return { cancelled, reports };
+		});
+	}
+
 	openIn(root: string): DelegatedTask[] {
 		return this.#all().filter((task) => task.root === root && !isFinal(task));
 	}

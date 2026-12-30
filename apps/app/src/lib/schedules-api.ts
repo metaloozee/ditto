@@ -14,6 +14,7 @@ import type { TeamSchedules } from "#/workspace-rpc.ts";
 import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusalSchema, UNREACHABLE } from "./model-access-api.ts";
+import { STOPS_RUN } from "./schedule-rules.ts";
 
 const times = z.array(z.string());
 
@@ -128,8 +129,9 @@ export async function deleteSchedule(
 	workspaceId: string,
 	botId: string,
 	id: string,
+	stopsRun: boolean,
 ): Promise<"deleted" | { refused: string }> {
-	const path = `${botSchedulesPath(workspaceId, botId)}/${id}`;
+	const path = `${botSchedulesPath(workspaceId, botId)}/${id}${stopsRun ? `?${STOPS_RUN}` : ""}`;
 	const response = await fetch(path, { method: "DELETE" }).catch(() => null);
 	if (response?.ok || response?.status === 404) return "deleted";
 	const answer: unknown = await response?.json().catch(() => null);

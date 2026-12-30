@@ -16,7 +16,12 @@ import {
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
-import { NOT_A_TIME_TO_RUN, SCHEDULED_WORK_LENGTH } from "./schedule-rules.ts";
+import {
+	NOT_A_TIME_TO_RUN,
+	RUN_HAS_BEGUN,
+	SCHEDULED_WORK_LENGTH,
+	STOPS_RUN,
+} from "./schedule-rules.ts";
 import { scheduleEditSchema } from "./schedules-api.ts";
 import type { HoldPoint } from "./test-stage.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
@@ -220,8 +225,14 @@ async function schedulesRoute(
 			: Response.json(edited.changed);
 	}
 	if (!action) {
-		const isDeleted: boolean = await bot.deleteSchedule(id);
-		return isDeleted ? new Response(null, { status: 204 }) : noSuchSchedule();
+		const stopsRun = new URL(request.url).searchParams.has(STOPS_RUN);
+		const answer: Awaited<ReturnType<BotRpc["deleteSchedule"]>> = await bot.deleteSchedule(id, {
+			stopsRun,
+		});
+		if (!answer) return noSuchSchedule();
+		return answer === "deleted"
+			? new Response(null, { status: 204 })
+			: Response.json({ error: RUN_HAS_BEGUN }, { status: 409 });
 	}
 	const answer: ScheduleChange<keyof typeof UNCHANGED_SCHEDULE> | null =
 		action === "/pause"

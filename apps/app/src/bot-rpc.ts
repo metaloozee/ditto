@@ -509,7 +509,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		edit: ScheduleEdit,
 	): Promise<ScheduleChange<EditRefusal> | null>;
 	runSchedule(accountId: string, id: string): Promise<ScheduleChange<"going"> | null>;
-	deleteSchedule(id: string): Promise<boolean>;
+	deleteSchedule(id: string, how: { stopsRun: boolean }): Promise<"deleted" | "run-begun" | null>;
 }
 
 export type FactEdit =

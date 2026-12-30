@@ -1045,6 +1045,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	holdSchedules(bot: string, schedules: SchedulesOfBot): Promise<HeldSchedules>;
 	schedules(): Promise<TeamSchedules>;
 	handedOnIn(bot: string, turn: string): HandedOn;
+	stopHandedOn(bot: string, turn: string): Promise<string[]>;
+	withdrawRequestsOf(bot: string, turns: string[]): Promise<void>;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
 	botWrote(bot: string, position: number): void;
