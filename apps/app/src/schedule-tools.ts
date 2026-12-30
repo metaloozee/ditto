@@ -1,10 +1,64 @@
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
-import { isStartedByOwner, type Turn, WEEKDAYS } from "./bot-rpc.ts";
-import { type RuleOrder, SCHEDULED_WORK_LENGTH } from "./lib/schedule-rules.ts";
-import { FAILURES_BEFORE_PAUSE } from "./schedules.ts";
+import {
+	isStartedByOwner,
+	type RunEnd,
+	type Schedule,
+	type StillGoing,
+	type Turn,
+	WEEKDAYS,
+} from "./bot-rpc.ts";
+import {
+	FAILURES_BEFORE_PAUSE,
+	type RuleOrder,
+	ruleInWords,
+	SCHEDULED_WORK_LENGTH,
+} from "./lib/schedule-rules.ts";
+import { timeIn } from "./lib/schedule-times.ts";
 import { answer } from "./tool-answer.ts";
+
+const RUN_ENDED: Record<RunEnd["outcome"], string> = {
+	completed: "went through",
+	failed: "failed",
+	stopped: "was stopped by the owner",
+};
+const SKIPPED_BECAUSE: Record<StillGoing, string> = {
+	queued: "the one before it hadn't started",
+	running: "the one before it was still going",
+	owner: "the one before it waited for the owner",
+	model: "the one before it waited for its model",
+	"handed-on": "work the one before it handed on wasn't done",
+};
+
+function lastRunForBot({ last, zone }: Schedule): string {
+	if (!last) return "It hasn't run yet.";
+	const ran = `The run ${last.startedNow ? "the owner started" : "due"} on ${timeIn(zone, last.due)} ${
+		last.outcome ? RUN_ENDED[last.outcome] : "isn't over"
+	}.`;
+	const { skipped } = last;
+	return skipped
+		? `${ran} The one due on ${timeIn(zone, skipped.due)} was skipped, because ${SKIPPED_BECAUSE[skipped.because]}.`
+		: ran;
+}
+
+export function describeSchedule(schedule: Schedule): string {
+	const { id, what, zone, next, last, when, paused } = schedule;
+	if (when.kind === "repeats") {
+		const standing = next
+			? `The next run is on ${timeIn(zone, next)}.`
+			: `It's paused, ${
+					paused?.by === "failures"
+						? `because its last ${FAILURES_BEFORE_PAUSE} runs in a row failed`
+						: "as the owner chose"
+				}, and doesn't run meanwhile.`;
+		return `${id}: "${what}", ${ruleInWords(when.rule)} (${zone}). ${standing} ${lastRunForBot(schedule)}`;
+	}
+	if (paused) return `${id}: "${what}", once. It's paused, as the owner chose.`;
+	return next
+		? `${id}: "${what}", on ${timeIn(zone, next)}.`
+		: `${id}: "${what}", due on ${timeIn(zone, last?.due ?? "")} and waiting to start.`;
+}
 
 type Answer = Promise<{ text: string } | { refused: string }>;
 

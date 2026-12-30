@@ -53,6 +53,15 @@ import {
 	UncertainPushRequest,
 	WorkflowPushRefused,
 } from "#/components/push-requests.tsx";
+import { ScheduleForm } from "#/components/schedule-form.tsx";
+import { ScheduledRunCard, SkippedRunCard } from "#/components/scheduled-run.tsx";
+import {
+	AllSchedules,
+	BotSchedules,
+	PausedScheduleCard,
+	type ScheduleDoors,
+	type TeamSchedule,
+} from "#/components/schedules.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill, UncertainCard } from "#/components/tasks.tsx";
 import {
@@ -101,6 +110,7 @@ import {
 	WorkspaceFailed,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
+import { ZoneSelect } from "#/components/zone-select.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { BotState } from "#/lib/bot-activity.ts";
 import {
@@ -113,6 +123,16 @@ import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
 import { Home, MockScreen, sampleTabs, Said, useHome } from "./-sample.tsx";
+import {
+	EVERY_STATE,
+	FAILED,
+	LONDON,
+	NEW_YORK,
+	NOW,
+	PAUSED_ITSELF,
+	SKIPPED,
+	TODAY,
+} from "./-schedules-sample.ts";
 
 const LONG_WORD = "Donaudampfschiffahrtsgesellschaftskapitänswitwenrentenauszahlung";
 const TEXTS = {
@@ -321,6 +341,30 @@ const account = (text: string) => ({
 	methods: ["email" as const],
 });
 
+const doors: ScheduleDoors = { onChange: noop, onEdit: noop, onDelete: noop };
+const scheduleSaying = (text: string, id = "break"): TeamSchedule => ({
+	...PAUSED_ITSELF,
+	id,
+	bot: { id, name: text },
+	what: text,
+	asked: `${text}, every weekday`,
+	paused: { by: "failures", at: TODAY, problem: text },
+});
+const runSaying = (text: string) => ({
+	id: "break",
+	what: text,
+	asked: text,
+	due: TODAY,
+	zone: LONDON,
+	rule: FAILED.rule,
+});
+const scheduleForm = (schedule: TeamSchedule) => (
+	<ScheduleForm schedule={schedule} here={LONDON} now={NOW} onCancel={noop} onSave={never} />
+);
+const zoneSelect = (value: string, here = LONDON) => (
+	<ZoneSelect value={value} here={here} onValueChange={noop} />
+);
+
 interface Part {
 	text?: (text: string) => ReactNode;
 	count?: { show: (count: number) => ReactNode; typical: number };
@@ -391,6 +435,112 @@ const PARTS: Record<string, Part> = {
 				</CardFooter>
 			</Card>
 		),
+	},
+	"scheduled-run": {
+		text: (text) => (
+			<ScheduledRunCard
+				run={runSaying(text)}
+				reply={text}
+				running={false}
+				failure={text}
+				stillThere={scheduleSaying(text)}
+				isNewestPaused
+				doors={doors}
+				now={NOW}
+			/>
+		),
+		states: {
+			Running: (
+				<ScheduledRunCard
+					run={runSaying("Sum up the email")}
+					reply=""
+					running
+					doors={doors}
+					now={NOW}
+				/>
+			),
+			Skipped: <SkippedRunCard schedule={SKIPPED} doors={doors} now={NOW} />,
+		},
+	},
+	schedules: {
+		text: (text) => (
+			<AllSchedules
+				read={{
+					schedules: [scheduleSaying(text)],
+					missing: [{ id: "missing", name: text }],
+				}}
+				here={NEW_YORK}
+				now={NOW}
+				doors={doors}
+				onRetry={noop}
+			/>
+		),
+		count: {
+			typical: 4,
+			show: (count) => (
+				<BotSchedules
+					bot="Ditto"
+					schedules={names(count, "Sum up the email").map((name) => scheduleSaying(name, name))}
+					here={LONDON}
+					now={NOW}
+					doors={doors}
+					onRetry={noop}
+				/>
+			),
+		},
+		states: {
+			"Every state": (
+				<BotSchedules
+					bot="Ditto"
+					schedules={EVERY_STATE}
+					here={LONDON}
+					now={NOW}
+					doors={doors}
+					onRetry={noop}
+				/>
+			),
+		},
+	},
+	"paused-schedule": {
+		text: (text) => <PausedScheduleCard schedule={scheduleSaying(text)} doors={doors} now={NOW} />,
+		states: {
+			Settled: (
+				<PausedScheduleCard
+					schedule={PAUSED_ITSELF}
+					settled={TEXTS["Several sentences"]}
+					doors={doors}
+					now={NOW}
+				/>
+			),
+		},
+	},
+	"schedule-form": {
+		text: (text) => scheduleForm(scheduleSaying(text)),
+		count: {
+			typical: 3,
+			show: (count) =>
+				scheduleForm({
+					...PAUSED_ITSELF,
+					when: {
+						kind: "repeats",
+						rule: {
+							every: "month",
+							monthDays: Array.from({ length: Math.min(count, 31) }, (_, at) => at + 1),
+							times: Array.from(
+								{ length: Math.min(count, 23) },
+								(_, hour) => `${String(hour).padStart(2, "0")}:00`,
+							),
+						},
+					},
+				}),
+		},
+	},
+	"zone-select": {
+		states: {
+			Typical: zoneSelect(LONDON),
+			"Longest name": zoneSelect("America/Argentina/ComodRivadavia", NEW_YORK),
+			"Same time under two names": zoneSelect("Asia/Calcutta", "Asia/Kolkata"),
+		},
 	},
 	field: {
 		text: (text) => <Field label={text} hint={text} name="field" defaultValue={text} />,

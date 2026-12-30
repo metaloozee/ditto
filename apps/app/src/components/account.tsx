@@ -58,12 +58,10 @@ const NAV_ROW =
 	"flex min-h-9 w-full cursor-pointer touch-manipulation items-center gap-2 rounded-md px-2 text-start outline-none select-none transition-[background-color,color] duration-150 ease-out [-webkit-tap-highlight-color:transparent] hover:bg-ink/6 focus-visible:ring-2 focus-visible:ring-accent active:bg-ink/6 max-md:min-h-12 max-md:px-3";
 
 function SettingsNav({
-	sections,
 	section,
 	onOpen,
 	onSignOut,
 }: {
-	sections: readonly SettingsSection[];
 	section: SettingsSection | undefined;
 	onOpen?: (section: SettingsSection) => void;
 	onSignOut: () => void;
@@ -83,7 +81,7 @@ function SettingsNav({
 			<div className="flex flex-col gap-2">
 				<h1 className="px-2 text-heading max-md:px-3 max-md:text-title">Settings</h1>
 				<ul className="flex flex-col gap-0">
-					{sections.map((each) => {
+					{SETTINGS_SECTIONS.map((each) => {
 						const current = each === (section ?? "account");
 						return (
 							<li key={each}>
@@ -230,12 +228,7 @@ export function SettingsView({
 	const shown = section ?? "account";
 	return (
 		<div className="flex h-dvh bg-ground">
-			<SettingsNav
-				sections={SETTINGS_SECTIONS}
-				section={section}
-				onOpen={onOpen}
-				onSignOut={onSignOut}
-			/>
+			<SettingsNav section={section} onOpen={onOpen} onSignOut={onSignOut} />
 			<main
 				key={shown}
 				className={cn(

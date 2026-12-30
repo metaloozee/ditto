@@ -126,7 +126,7 @@ import {
 import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
 import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
-import { newestRuns, placeOfSkips } from "#/lib/schedule-words.ts";
+import { newestPaused, newestRuns, placeOfSkips } from "#/lib/schedule-words.ts";
 import {
 	changeSiteRequest,
 	readPastedList,
@@ -1380,6 +1380,7 @@ function Home() {
 	});
 	const newestRunKeys = newestRuns(started);
 	const skips = placeOfSkips(schedules.listed ?? [], started);
+	const newestPausedId = newestPaused(schedules.listed ?? [], started);
 	const standingOf = ({ key, schedule, reportsOnSchedule }: Exchange) => {
 		const id = (schedule ?? reportsOnSchedule)?.id;
 		const isSkipNewer = skips.some((each) => each.schedule.id === id && each.isNewest);
@@ -1396,6 +1397,7 @@ function Home() {
 						<SkippedRunCard
 							schedule={schedule}
 							isNewest={isNewest}
+							isNewestPaused={schedule.id === newestPausedId}
 							doors={schedules.doors}
 							now={schedules.now}
 						/>
@@ -1468,6 +1470,8 @@ function Home() {
 					botPair={override ?? view.defaultPair ?? undefined}
 					schedule={{
 						stillThere: standingOf(exchange),
+						isNewestPaused:
+							(exchange.schedule ?? exchange.reportsOnSchedule)?.id === newestPausedId,
 						doors: schedules.doors,
 						now: schedules.now,
 					}}

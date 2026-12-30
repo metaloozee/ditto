@@ -9,6 +9,7 @@ import type {
 	StillGoing,
 } from "./bot-rpc.ts";
 import {
+	FAILURES_BEFORE_PAUSE,
 	nextRun,
 	orderFor,
 	readRule,
@@ -19,7 +20,6 @@ import { instantAt, timeIn, timeZoneNamed } from "./lib/schedule-times.ts";
 import type { TransactionalKv } from "./timeline.ts";
 
 export const MAX_SCHEDULES = 20;
-export const FAILURES_BEFORE_PAUSE = 3;
 
 const RECORD = "schedule:";
 

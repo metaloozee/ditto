@@ -106,7 +106,10 @@ export function ExchangeAfter({
 	onViewProfile: (followed: Followed) => void;
 	access: ModelAccess;
 	botPair: Pair | undefined;
-	schedule?: Pick<ComponentProps<typeof ScheduledRunCard>, "stillThere" | "doors" | "now">;
+	schedule?: Pick<
+		ComponentProps<typeof ScheduledRunCard>,
+		"stillThere" | "isNewestPaused" | "doors" | "now"
+	>;
 	link: ReplyLink;
 	onRetry: () => void;
 	onResume: (pair: Pair) => void;

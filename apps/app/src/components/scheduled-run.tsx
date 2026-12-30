@@ -6,13 +6,8 @@ import type { ScheduleView, TurnSchedule } from "#/bot-rpc.ts";
 import { ScheduleButtons, type ScheduleDoors } from "#/components/schedules.tsx";
 import { Card } from "#/components/ui/card.tsx";
 import { ReplyBubble } from "#/components/work-status.tsx";
-import {
-	asSentence,
-	capitalised,
-	isOver,
-	momentInWords,
-	skippedInWords,
-} from "#/lib/schedule-words.ts";
+import { capitalised } from "#/lib/capitalised.ts";
+import { asSentence, isOver, momentInWords, skippedInWords } from "#/lib/schedule-words.ts";
 
 function RunCard({
 	what,
@@ -57,6 +52,7 @@ export function ScheduledRunCard({
 	use,
 	failure,
 	stillThere,
+	isNewestPaused = false,
 	doors,
 	now,
 	children,
@@ -65,6 +61,7 @@ export function ScheduledRunCard({
 	isReport?: boolean;
 	failure?: string;
 	stillThere?: ScheduleView;
+	isNewestPaused?: boolean;
 	doors: ScheduleDoors;
 	now: number;
 	children?: ReactNode;
@@ -97,7 +94,12 @@ export function ScheduledRunCard({
 			{children}
 			{stillThere && !isOver(stillThere) && (
 				<div className="pt-1">
-					<ScheduleButtons schedule={stillThere} doors={doors} now={now} />
+					<ScheduleButtons
+						schedule={stillThere}
+						doors={doors}
+						now={now}
+						isPrimary={isNewestPaused}
+					/>
 				</div>
 			)}
 		</RunCard>
@@ -107,11 +109,13 @@ export function ScheduledRunCard({
 export function SkippedRunCard({
 	schedule,
 	isNewest = true,
+	isNewestPaused = false,
 	doors,
 	now,
 }: {
 	schedule: ScheduleView;
 	isNewest?: boolean;
+	isNewestPaused?: boolean;
 	doors: ScheduleDoors;
 	now: number;
 }) {
@@ -120,7 +124,7 @@ export function SkippedRunCard({
 		skipped && (
 			<RunCard what={schedule.what} caption={skipped}>
 				{isNewest && !isOver(schedule) && (
-					<ScheduleButtons schedule={schedule} doors={doors} now={now} />
+					<ScheduleButtons schedule={schedule} doors={doors} now={now} isPrimary={isNewestPaused} />
 				)}
 			</RunCard>
 		)

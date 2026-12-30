@@ -1,6 +1,6 @@
 import type { ScheduleTime, ScheduleView, TurnPublication } from "#/bot-rpc.ts";
 import type { TeamSchedule } from "#/components/schedules.tsx";
-import { nextRun, ruleInWords } from "#/lib/schedule-rules.ts";
+import { nextRun, ruleInWords, WORKWEEK } from "#/lib/schedule-rules.ts";
 import { onceAt } from "#/lib/schedule-words.ts";
 import type { WorkThread } from "#/lib/work-threads.ts";
 
@@ -53,14 +53,12 @@ const scheduled = (
 
 const finished = (due: string) => ({ turn: `run-${due}`, due, outcome: "completed" as const });
 
-export const WORKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"] as const;
-
 export const SUPPORT = scheduled(
 	DITTO,
 	"support",
 	"Sum up the support email that came in overnight",
 	"Every weekday at 9, sum up the support email that came in overnight.",
-	{ kind: "repeats", rule: { every: "week", weekdays: [...WORKDAYS], times: ["09:00"] } },
+	{ kind: "repeats", rule: { every: "week", weekdays: WORKWEEK, times: ["09:00"] } },
 	{ last: finished(TODAY) },
 );
 export const PRIYA = scheduled(
@@ -114,7 +112,7 @@ export const STATUS = scheduled(
 		kind: "repeats",
 		rule: {
 			every: "week",
-			weekdays: [...WORKDAYS],
+			weekdays: WORKWEEK,
 			times: Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:05`),
 		},
 	},

@@ -36,6 +36,7 @@ import type {
 } from "#/lib/apps.ts";
 import { cn } from "#/lib/cn.ts";
 import type { PushApproval, UncertainPush } from "#/lib/pushes.ts";
+import { FAILURES_SPELLED } from "#/lib/schedule-words.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import { minutesInWords } from "#/lib/work-threads.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
@@ -149,7 +150,7 @@ function waitingInWords(waiting: readonly DeskRequest[]) {
 	const paused = waiting.filter(({ kind }) => kind === "schedule").length;
 	const asked = waiting.length - paused;
 	const pausedThemselves = `${plural(paused, "schedule")} paused ${paused === 1 ? "itself" : "themselves"}`;
-	if (asked === 0) return `${pausedThemselves} after three failed runs.`;
+	if (asked === 0) return `${pausedThemselves} after ${FAILURES_SPELLED} failed runs.`;
 	const waits = `${plural(asked, "request")} from your bots ${asked === 1 ? "is" : "are"} waiting for you`;
 	return paused === 0
 		? `${waits}. Nothing runs until you answer.`

@@ -1,11 +1,13 @@
 import type { ScheduleView, StillGoing } from "#/bot-rpc.ts";
 
-import { instantAt, timeZoneNamed } from "./schedule-times.ts";
+import { capitalised } from "./capitalised.ts";
+import { FAILURES_BEFORE_PAUSE } from "./schedule-rules.ts";
+import { dateIn, instantAt, timeZoneNamed } from "./schedule-times.ts";
 
 const DAY_MS = 86_400_000;
 const FAR_OFF_DAYS = 300;
-
-export const capitalised = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+const SPELLED = { 2: "two", 3: "three", 4: "four", 5: "five" } as const;
+export const FAILURES_SPELLED = SPELLED[FAILURES_BEFORE_PAUSE];
 
 export const cityOf = (zone: string) => (zone.split("/").at(-1) ?? zone).replaceAll("_", " ");
 
@@ -14,14 +16,6 @@ export const zoneInWords = (zone: string) =>
 
 export const isSameZone = (zone: string, other: string) =>
 	(timeZoneNamed(zone) ?? zone) === (timeZoneNamed(other) ?? other);
-
-export const dateIn = (zone: string, instant: number) =>
-	new Intl.DateTimeFormat("en-CA", {
-		timeZone: zone,
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-	}).format(instant);
 
 const clockIn = (zone: string, instant: number) =>
 	new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" })
@@ -119,7 +113,10 @@ export function scheduleNews(schedule: ScheduleView, now: number): ScheduleNews[
 	else if (going) news.push({ kind: "waiting", words: "Waiting to start" });
 	if (paused?.by === "failures") {
 		const why = paused.problem ? ` ${asSentence(paused.problem)}` : "";
-		news.push({ kind: "failed", words: `Paused after three failed runs in a row.${why}` });
+		news.push({
+			kind: "failed",
+			words: `Paused after ${FAILURES_SPELLED} failed runs in a row.${why}`,
+		});
 	} else if (paused) {
 		news.push({
 			kind: "paused",
@@ -172,4 +169,19 @@ export function newestRuns(
 		if (id) newest.set(id, key);
 	}
 	return new Set(newest.values());
+}
+
+export function newestPaused(
+	schedules: readonly ScheduleView[],
+	turns: Parameters<typeof placeOfSkips>[1],
+): string | undefined {
+	const newest = newestRuns(turns);
+	const skips = placeOfSkips(schedules, turns).filter(({ isNewest }) => isNewest);
+	return turns
+		.flatMap(({ key, schedule, reportsOnSchedule }) => [
+			...(newest.has(key) ? [(schedule ?? reportsOnSchedule)?.id] : []),
+			...skips.filter(({ after }) => after === key).map((each) => each.schedule.id),
+		])
+		.filter((id) => schedules.some((each) => each.id === id && each.paused))
+		.at(-1);
 }

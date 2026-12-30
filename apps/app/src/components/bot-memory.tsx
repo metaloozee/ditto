@@ -20,6 +20,7 @@ import {
 } from "#/components/ui/dropdown-menu.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { capitalised } from "#/lib/capitalised.ts";
 import { cn } from "#/lib/cn.ts";
 import {
 	type MemoryChange,
@@ -28,7 +29,6 @@ import {
 	type RememberedFact,
 	type UntrustedSource,
 } from "#/lib/memory.ts";
-import { capitalised } from "#/lib/schedule-words.ts";
 
 export interface BotMemory {
 	facts: readonly RememberedFact[];

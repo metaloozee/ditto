@@ -23,7 +23,8 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { useSidebar } from "#/components/ui/sidebar.tsx";
 import { WorkThreadCard } from "#/components/work-threads.tsx";
 import type { ShownActivity } from "#/lib/bot-activity.ts";
-import { capitalised, isPastItsTime, momentInWords, newestRuns } from "#/lib/schedule-words.ts";
+import { capitalised } from "#/lib/capitalised.ts";
+import { isPastItsTime, momentInWords, newestRuns } from "#/lib/schedule-words.ts";
 
 import { botAt, DITTO, Home, RESEARCHER, sampleTabs, StateNav, useHome } from "./-sample.tsx";
 import {
@@ -362,6 +363,7 @@ function RunPreview({ state }: { state: RunState }) {
 									work="apps"
 									failure={turn.failure}
 									stillThere={newest.has(turn.key) && !isSkipped ? schedule : undefined}
+									isNewestPaused
 									doors={doors}
 									now={NOW}
 								>
@@ -384,7 +386,7 @@ function RunPreview({ state }: { state: RunState }) {
 			{schedule?.last?.skipped && isSkipped && (
 				<>
 					<When at={schedule.last.skipped.due} />
-					<SkippedRunCard schedule={schedule} doors={doors} now={NOW} />
+					<SkippedRunCard schedule={schedule} isNewestPaused doors={doors} now={NOW} />
 				</>
 			)}
 			{said.map((text) => (

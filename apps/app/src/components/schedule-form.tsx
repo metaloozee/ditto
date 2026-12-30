@@ -18,6 +18,7 @@ import {
 } from "#/components/ui/select.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { ZoneSelect } from "#/components/zone-select.tsx";
+import { capitalised } from "#/lib/capitalised.ts";
 import { cn } from "#/lib/cn.ts";
 import {
 	type DraftPart,
@@ -29,11 +30,9 @@ import {
 	takesAnotherTime,
 	withAnotherTime,
 	withHowOften,
-	WORKWEEK,
 } from "#/lib/schedule-draft.ts";
-import { clockInWords, LAST_DAY, ordinal } from "#/lib/schedule-rules.ts";
+import { clockInWords, LAST_DAY, ordinal, WORKWEEK } from "#/lib/schedule-rules.ts";
 import {
-	capitalised,
 	hasBegunRun,
 	hereInWords,
 	isPastItsTime,

@@ -13,6 +13,7 @@ import {
 	resumeSchedule,
 	runSchedule,
 } from "#/lib/schedules-api.ts";
+import { browserTimeZone } from "#/lib/turn.ts";
 import type { DeskSchedule, TeamSchedules } from "#/workspace-rpc.ts";
 
 const GOING_READ_MS = 5_000;
@@ -21,8 +22,6 @@ const EVERY_BOT_READ_MS = 60_000;
 const TICK_MS = 30_000;
 
 type Settled = ScheduleView | "deleted";
-
-const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function useLiveDoors<Shown extends ScheduleView>({
 	workspaceId,
@@ -40,7 +39,7 @@ function useLiveDoors<Shown extends ScheduleView>({
 	onRefused: (schedule: Shown) => void;
 }) {
 	const now = useNow(TICK_MS, enabled);
-	const [here] = useState(browserZone);
+	const [here] = useState(browserTimeZone);
 	const settle =
 		<Given extends unknown[]>(
 			send: (

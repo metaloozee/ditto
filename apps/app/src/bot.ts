@@ -92,7 +92,12 @@ import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, offeredPair, offersPair, type Pair, withModelId } from "./lib/model-access.ts";
 import { faultOf, isWithoutToolsText, onOperatorsAccount } from "./lib/provider-fault.ts";
-import { nextRun, readRule, ruleInWords, SCHEDULED_WORK_LENGTH } from "./lib/schedule-rules.ts";
+import {
+	FAILURES_BEFORE_PAUSE,
+	readRule,
+	ruleInWords,
+	SCHEDULED_WORK_LENGTH,
+} from "./lib/schedule-rules.ts";
 import { instantAt, timeIn, timeZoneNamed } from "./lib/schedule-times.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
@@ -118,21 +123,14 @@ import { completionsModel, providerModel } from "./provider-model.ts";
 import { OPEN_PULL_REQUEST, pullRequestTool } from "./pull-request-tool.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import {
+	describeSchedule,
 	pausedSchedulesSection,
 	type ScheduleOrder,
 	type ScheduleOrders,
 	scheduleTools,
 	zoneOf,
 } from "./schedule-tools.ts";
-import {
-	FAILURES_BEFORE_PAUSE,
-	firstRunAfter,
-	MAX_SCHEDULES,
-	runOf,
-	Schedules,
-	viewOf,
-	withEdit,
-} from "./schedules.ts";
+import { firstRunAfter, MAX_SCHEDULES, runOf, Schedules, viewOf, withEdit } from "./schedules.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
 	bringsBotWords,
@@ -759,18 +757,6 @@ const MODEL_STOPPED = "The model stopped answering.";
 const MODEL_WITHOUT_TOOLS =
 	"This reply stopped because its model can’t use tools. Choose another model and ask again.";
 const TURN_REFUSED = "This reply stopped because the provider refused the request.";
-const RUN_ENDED: Record<RunEnd["outcome"], string> = {
-	completed: "went through",
-	failed: "failed",
-	stopped: "was stopped by the owner",
-};
-const SKIPPED_BECAUSE: Record<StillGoing, string> = {
-	queued: "the one before it hadn't started",
-	running: "the one before it was still going",
-	owner: "the one before it waited for the owner",
-	model: "the one before it waited for its model",
-	"handed-on": "work the one before it handed on wasn't done",
-};
 const NO_MODEL = {
 	connection:
 		"This reply stopped because its model connection was removed. Choose a model and ask again.",
@@ -803,35 +789,6 @@ const deliveriesReadIn = ({ id, joined = [] }: Pick<Turn, "id" | "joined">) => [
 	...joined.map((each) => each.id),
 	id,
 ];
-
-function lastRunInWords({ last, zone }: Schedule): string {
-	if (!last) return "It hasn't run yet.";
-	const ran = `The run ${last.startedNow ? "the owner started" : "due"} on ${timeIn(zone, last.due)} ${
-		last.outcome ? RUN_ENDED[last.outcome] : "isn't over"
-	}.`;
-	const { skipped } = last;
-	return skipped
-		? `${ran} The one due on ${timeIn(zone, skipped.due)} was skipped, because ${SKIPPED_BECAUSE[skipped.because]}.`
-		: ran;
-}
-
-function describeSchedule(schedule: Schedule): string {
-	const { id, what, zone, next, last, when, paused } = schedule;
-	if (when.kind === "repeats") {
-		const standing = next
-			? `The next run is on ${timeIn(zone, next)}.`
-			: `It's paused, ${
-					paused?.by === "failures"
-						? `because its last ${FAILURES_BEFORE_PAUSE} runs in a row failed`
-						: "as the owner chose"
-				}, and doesn't run meanwhile.`;
-		return `${id}: "${what}", ${ruleInWords(when.rule)} (${zone}). ${standing} ${lastRunInWords(schedule)}`;
-	}
-	if (paused) return `${id}: "${what}", once. It's paused, as the owner chose.`;
-	return next
-		? `${id}: "${what}", on ${timeIn(zone, next)}.`
-		: `${id}: "${what}", due on ${timeIn(zone, last?.due ?? "")} and waiting to start.`;
-}
 
 function taskOf(turn: Turn): string {
 	const { message, startedAt, assignment, result, schedule } = turn;
@@ -2532,19 +2489,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const when: ScheduleTime = read
 			? { kind: "repeats", rule: read.rule }
 			: { kind: "once", at: at ?? "" };
-		const firstRun = (after: Date) =>
-			when.kind === "repeats"
-				? nextRun(when.rule, zone, { after: after.getTime() })
-				: instantAt(when.at, zone);
+		if (when.kind === "once" && !instantAt(when.at, zone)) {
+			return { refused: "Give at as a local date and time, such as 2027-01-31T16:00." };
+		}
 		return this.#inScheduleLine(async () => {
 			const before = this.#schedules.orderedBy(operation);
 			if (before) return isSet(before);
 			const now = new Date();
-			const next = firstRun(now);
-			if (!next) {
-				return { refused: "Give at as a local date and time, such as 2027-01-31T16:00." };
-			}
-			if (next <= now) {
+			const next = firstRunAfter({ when, zone }, now.getTime());
+			if (next === undefined) {
 				return { refused: `That time has passed. It's now ${timeIn(zone, now)}.` };
 			}
 			const workspace = await this.#workspace();
@@ -2565,12 +2518,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							: NOT_ORDERED,
 				};
 			}
-			await this.#lifecycle.jobs.push({
-				id: `${SCHEDULE_DUE}:${id}`,
-				fn: SCHEDULE_DUE,
-				time: next.getTime(),
-				payload: { accountId },
-			});
+			await this.#setDueAlarm(accountId, id, next);
 			if (!this.#mayChangeSchedules(turn.id)) {
 				await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
 				return { refused: "The turn ended, so nothing was scheduled." };
@@ -2584,7 +2532,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				asked: withSteers(ownersRequest(turn), turn.steered),
 				zone,
 				when,
-				next: next.toISOString(),
+				next: new Date(next).toISOString(),
 				...(source && { read: source }),
 				...appsReadIn(turn, ...recalled),
 				createdAt: now.toISOString(),
@@ -2689,15 +2637,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const { paused: _, failures: __, ...rest } = schedule;
 			const next = firstRunAfter(rest, Date.now());
 			if (next === undefined) return { refused: "passed" };
-			await this.#lifecycle.jobs.push({
-				id: `${SCHEDULE_DUE}:${id}`,
-				fn: SCHEDULE_DUE,
-				time: next,
-				payload: { accountId },
-			});
+			await this.#setDueAlarm(accountId, id, next);
 			const resumed: Schedule = { ...rest, next: new Date(next).toISOString() };
 			await this.#changingOnDesk(schedule, () => this.#schedules.keep(resumed));
 			return { changed: this.#viewOf(resumed) };
+		});
+	}
+
+	#setDueAlarm(accountId: string, id: string, time: number): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${SCHEDULE_DUE}:${id}`,
+			fn: SCHEDULE_DUE,
+			time,
+			payload: { accountId },
 		});
 	}
 
@@ -2724,12 +2676,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const next = edited.next === null ? undefined : Date.parse(edited.next);
 			if (next !== undefined) {
 				const stillDueAt = schedule.next === null ? next : Date.parse(schedule.next);
-				await this.#lifecycle.jobs.push({
-					id: alarm,
-					fn: SCHEDULE_DUE,
-					time: Math.min(stillDueAt, next),
-					payload: { accountId },
-				});
+				await this.#setDueAlarm(accountId, id, Math.min(stillDueAt, next));
 			}
 			if (callsOffWaitingRun && !isWaiting()) return { refused: "over" };
 			await this.#changingOnDesk(schedule, () => {
@@ -3425,12 +3372,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const schedule = this.#schedules.get(id);
 		if (!schedule) return false;
 		if (schedule.next && !alarmOnly) this.#schedules.keep({ ...schedule, next: at });
-		await this.#lifecycle.jobs.push({
-			id: `${SCHEDULE_DUE}:${id}`,
-			fn: SCHEDULE_DUE,
-			time: Date.now(),
-			payload: { accountId },
-		});
+		await this.#setDueAlarm(accountId, id, Date.now());
 		return true;
 	}
 

@@ -1,6 +1,7 @@
 import { type RepeatingRule, type Weekday, WEEKDAYS } from "#/bot-rpc.ts";
 
-import { instantAt } from "./schedule-times.ts";
+import { capitalised } from "./capitalised.ts";
+import { dateIn, instantAt } from "./schedule-times.ts";
 
 const MINUTES_A_DAY = 24 * 60;
 const SHORTEST_GAP_MINUTES = 60;
@@ -10,6 +11,13 @@ const LONGEST_WAIT_DAYS = 64;
 const LEAP_CYCLE_DAYS = 4 * 365 + 1;
 export const LAST_DAY = 31;
 export const SCHEDULED_WORK_LENGTH = 2_000;
+export const FAILURES_BEFORE_PAUSE = 3;
+export const WORKWEEK = WEEKDAYS.slice(0, 5);
+export const NOT_A_TIME_TO_RUN = {
+	time: "Enter a date and a time.",
+	often: "A schedule runs at most once an hour. Keep its times at least an hour apart.",
+	passed: "That time has passed. Choose a later one.",
+} as const;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface RuleOrder {
@@ -102,21 +110,13 @@ export function readRule(
 	return { rule };
 }
 
-const localDate = (zone: string, instant: number) =>
-	new Intl.DateTimeFormat("en-CA", {
-		timeZone: zone,
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-	}).format(instant);
-
 export function nextRun(
 	rule: RepeatingRule,
 	zone: string,
 	{ after, last }: { after: number; last?: number },
 ): Date {
 	const earliest = last === undefined ? after + 1 : Math.max(after + 1, last + SHORTEST_GAP_MS);
-	const today = Date.parse(localDate(zone, after));
+	const today = Date.parse(dateIn(zone, after));
 	for (let ahead = -1; ahead <= LONGEST_WAIT_DAYS; ahead += 1) {
 		const day = new Date(today + ahead * DAY_MS);
 		if (!runsOn(rule, day)) continue;
@@ -130,8 +130,6 @@ export function nextRun(
 
 const listed = (words: string[]) =>
 	new Intl.ListFormat("en-US", { type: "conjunction" }).format(words);
-
-const capitalised = (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 
 const ORDINAL_ENDINGS: Partial<Record<Intl.LDMLPluralRule, string>> = {
 	one: "st",
@@ -150,7 +148,7 @@ export function clockInWords(time: string): string {
 function daysInWords(rule: RepeatingRule): string {
 	if (rule.every === "day") return "every day";
 	if (rule.every === "week") {
-		return rule.weekdays.join() === WEEKDAYS.slice(0, 5).join()
+		return rule.weekdays.join() === WORKWEEK.join()
 			? "every weekday (Monday to Friday)"
 			: `every ${listed(rule.weekdays.map(capitalised))}`;
 	}

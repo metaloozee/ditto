@@ -16,7 +16,7 @@ import {
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
-import { SCHEDULED_WORK_LENGTH } from "./schedule-rules.ts";
+import { NOT_A_TIME_TO_RUN, SCHEDULED_WORK_LENGTH } from "./schedule-rules.ts";
 import { scheduleEditSchema } from "./schedules-api.ts";
 import type { HoldPoint } from "./test-stage.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
@@ -68,12 +68,10 @@ const UNCHANGED_SCHEDULE = {
 } as const;
 
 const UNSAVED_EDIT: Record<EditRefusal, string> = {
+	...NOT_A_TIME_TO_RUN,
 	words: `Say what the bot should do, in ${SCHEDULED_WORK_LENGTH.toLocaleString("en-US")} characters or fewer.`,
 	zone: "Choose a time zone.",
-	time: "Enter a date and a time.",
 	rule: "Choose the days and times it runs.",
-	often: "A schedule runs at most once an hour. Keep its times at least an hour apart.",
-	passed: "That time has passed. Choose a later one.",
 	over: "Its run has already begun, so it can’t be changed.",
 };
 

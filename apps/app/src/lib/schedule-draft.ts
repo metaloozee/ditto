@@ -1,8 +1,13 @@
 import { type ScheduleTime, type ScheduleView, type Weekday, WEEKDAYS } from "#/bot-rpc.ts";
 
-import { nextRun, type RuleOrder, readRule } from "./schedule-rules.ts";
-import { instantAt } from "./schedule-times.ts";
-import { dateIn } from "./schedule-words.ts";
+import {
+	nextRun,
+	NOT_A_TIME_TO_RUN,
+	type RuleOrder,
+	readRule,
+	WORKWEEK,
+} from "./schedule-rules.ts";
+import { dateIn, instantAt } from "./schedule-times.ts";
 
 export const HOW_OFTEN = {
 	once: "Once",
@@ -26,11 +31,10 @@ export interface ScheduleDraft {
 
 export type DraftPart = "date" | "days" | "times";
 
-export type ReadDraft = { when: ScheduleTime; next: Date } | { refused: string; at: DraftPart };
+type ReadDraft = { when: ScheduleTime; next: Date } | { refused: string; at: DraftPart };
 
 const DAY_MS = 86_400_000;
 const HOURS = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
-export const WORKWEEK = WEEKDAYS.slice(0, 5);
 
 const isWorkweek = (days: readonly Weekday[]) =>
 	WEEKDAYS.filter((day) => days.includes(day)).join() === WORKWEEK.join();
@@ -123,9 +127,9 @@ export function readDraft(
 	if (howOften === "once") {
 		const at = `${date}T${times[0] ?? ""}`;
 		const next = instantAt(at, zone);
-		if (!next) return { refused: "Enter a date and a time.", at: "date" };
+		if (!next) return { refused: NOT_A_TIME_TO_RUN.time, at: "date" };
 		if (next.getTime() <= now) {
-			return { refused: "That time has passed. Choose a later one.", at: "date" };
+			return { refused: NOT_A_TIME_TO_RUN.passed, at: "date" };
 		}
 		return { when: { kind: "once", at }, next };
 	}
@@ -139,7 +143,7 @@ export function readDraft(
 	const read = readRule(orderOf(draft));
 	if ("refused" in read) {
 		return {
-			refused: "A schedule runs at most once an hour. Keep its times at least an hour apart.",
+			refused: NOT_A_TIME_TO_RUN.often,
 			at: "times",
 		};
 	}

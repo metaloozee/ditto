@@ -17,10 +17,11 @@ import { Button } from "#/components/ui/button.tsx";
 import { Card } from "#/components/ui/card.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { capitalised } from "#/lib/capitalised.ts";
 import { cn } from "#/lib/cn.ts";
 import {
 	asSentence,
-	capitalised,
+	FAILURES_SPELLED,
 	hasBegunRun,
 	hereInWords,
 	isOver,
@@ -36,22 +37,19 @@ import {
 } from "#/lib/schedule-words.ts";
 import type { TeamSchedules } from "#/workspace-rpc.ts";
 
-export interface Clock {
+interface Clock {
 	here: string;
 	now: number;
 }
 
 type Change = "pause" | "resume" | "run";
 
-type Changes<Shown> = Record<Exclude<Change, "run">, (schedule: Shown) => Answer> & {
-	run?: (schedule: Shown) => Answer;
-};
+type Changes<Shown> = Record<Change, (schedule: Shown) => Answer>;
 
 export interface ScheduleDoors<Shown extends ScheduleView = ScheduleView> {
 	busy?: { id: string; change: Change };
-	onChange: (change: Exclude<Change, "run">, schedule: Shown) => void;
-	onRun?: (schedule: Shown) => void;
-	onEdit?: (schedule: Shown) => void;
+	onChange: (change: Change, schedule: Shown) => void;
+	onEdit: (schedule: Shown) => void;
 	onDelete: (schedule: Shown) => void;
 }
 
@@ -66,7 +64,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	startsWith,
 }: Clock & {
 	changes: Changes<Shown>;
-	onSave?: (schedule: Shown, edit: ScheduleEdit) => Answer;
+	onSave: (schedule: Shown, edit: ScheduleEdit) => Answer;
 	onDelete: (schedule: Shown) => Answer;
 	startsWith?: { sheet: "edit" | "delete"; schedule: Shown };
 }): { doors: ScheduleDoors<Shown>; sheets: ReactNode } {
@@ -90,11 +88,10 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	const tellRefused = (description: string) =>
 		toast({ id: "schedule-refused", state: "error", message: "Nothing changed", description });
 	const name = asked?.schedule.what ?? "";
-	const { run } = changes;
-	const make = (change: Change, by: (schedule: Shown) => Answer, schedule: Shown) => {
+	const make = (change: Change, schedule: Shown) => {
 		if (busy) return;
 		setBusy({ id: schedule.id, change });
-		void by(schedule).then((refused) => {
+		void changes[change](schedule).then((refused) => {
 			setBusy(undefined);
 			if (refused) tellRefused(refused);
 		});
@@ -102,10 +99,9 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 	return {
 		doors: {
 			busy,
-			onEdit: onSave && ask("edit"),
+			onEdit: ask("edit"),
 			onDelete: ask("delete"),
-			onChange: (change, schedule) => make(change, changes[change], schedule),
-			onRun: run && ((schedule) => make("run", run, schedule)),
+			onChange: make,
 		},
 		sheets: (
 			<>
@@ -115,7 +111,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 					finalFocus={backTo}
 					title="Edit schedule"
 				>
-					{asked && onSave && (
+					{asked && (
 						<ScheduleForm
 							key={asked.schedule.id}
 							schedule={asked.schedule}
@@ -174,14 +170,15 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 	doors,
 	now,
 	isInList = false,
+	isPrimary = false,
 }: {
 	schedule: Shown;
 	doors: ScheduleDoors<Shown>;
 	now: number;
 	isInList?: boolean;
+	isPrimary?: boolean;
 }) {
 	const { id, what, paused, going } = schedule;
-	const { onRun, onEdit } = doors;
 	const isBusy = (change: Change) => doors.busy?.id === id && doors.busy.change === change;
 	const about = <span className="sr-only"> “{what}”</span>;
 	const isTooLateToResume = paused && isPastItsTime(schedule, now);
@@ -192,7 +189,7 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 				<>
 					{!isTooLateToResume && (
 						<Button
-							variant={!paused ? "outline" : isInList ? "secondary" : "default"}
+							variant={!paused ? "outline" : isPrimary ? "default" : "secondary"}
 							loading={isBusy(turn)}
 							onClick={() => doors.onChange(turn, schedule)}
 						>
@@ -200,22 +197,20 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 							{about}
 						</Button>
 					)}
-					{isInList && onRun && (
+					{isInList && (
 						<Button
 							variant="outline"
 							loading={isBusy("run")}
 							aria-disabled={going || undefined}
 							className="aria-disabled:cursor-default aria-disabled:opacity-50"
-							onClick={() => !going && onRun(schedule)}
+							onClick={() => !going && doors.onChange("run", schedule)}
 						>
 							Run now{about}
 						</Button>
 					)}
-					{onEdit && (
-						<Button variant="outline" onClick={() => onEdit(schedule)}>
-							Edit{about}
-						</Button>
-					)}
+					<Button variant="outline" onClick={() => doors.onEdit(schedule)}>
+						Edit{about}
+					</Button>
 				</>
 			)}
 			<Button
@@ -522,7 +517,9 @@ export function PausedScheduleCard<Shown extends ScheduleView>({
 					/>
 				)}
 				<div className="flex min-w-0 flex-col gap-1">
-					<p className="font-medium text-pretty">{settled ?? "Three runs in a row failed"}</p>
+					<p className="font-medium text-pretty">
+						{settled ?? `${capitalised(FAILURES_SPELLED)} runs in a row failed`}
+					</p>
 					{!settled && paused?.by === "failures" && paused.problem && (
 						<p className="text-pretty wrap-anywhere">{asSentence(paused.problem)}</p>
 					)}
@@ -533,7 +530,7 @@ export function PausedScheduleCard<Shown extends ScheduleView>({
 			</div>
 			{!settled && (
 				<div ref={takesFocusOfItsButtons}>
-					<ScheduleButtons schedule={schedule} doors={doors} now={now} />
+					<ScheduleButtons schedule={schedule} doors={doors} now={now} isPrimary />
 				</div>
 			)}
 		</Card>

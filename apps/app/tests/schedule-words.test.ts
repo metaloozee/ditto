@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 
 import type { ScheduleView } from "../src/bot-rpc.ts";
-import { placeOfSkips } from "../src/lib/schedule-words.ts";
+import { newestPaused, placeOfSkips } from "../src/lib/schedule-words.ts";
 
 const at = (hour: number) => new Date(Date.UTC(2026, 11, 30, hour)).toISOString();
 
@@ -28,4 +28,15 @@ it("places a skipped run by its time, newest until the run it waited for reports
 	expect(placed(12, [run, chat])).toEqual([{ after: "chat", isNewest: true }]);
 	expect(placed(12, [run, chat, report])).toEqual([{ after: "chat", isNewest: false }]);
 	expect(placed(8, [run])).toEqual([]);
+});
+
+it("finds the paused schedule whose card is the newest, by its run or its skip", () => {
+	const paused = { by: "owner", at: at(14) } as const;
+	const skipped = { ...skippedAt(12), paused };
+	const { last: _, ...digest } = { ...skippedAt(12), id: "digest", paused };
+	const digestRun = { key: "digest", at: at(10), schedule: { id: "digest" } };
+	const turns = [run, digestRun, chat];
+	expect(newestPaused([skipped, digest], turns)).toBe("support");
+	expect(newestPaused([skippedAt(12), digest], turns)).toBe("digest");
+	expect(newestPaused([skippedAt(12)], turns)).toBeUndefined();
 });

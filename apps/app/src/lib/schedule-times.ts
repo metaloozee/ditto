@@ -10,6 +10,14 @@ export function timeZoneNamed(name: string | undefined): string | undefined {
 	}
 }
 
+export const dateIn = (zone: string, instant: number) =>
+	new Intl.DateTimeFormat("en-CA", {
+		timeZone: zone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).format(instant);
+
 function clockAsUtc(local: string): number | undefined {
 	const parts = LOCAL.exec(local)?.slice(1).map(Number);
 	if (!parts) return undefined;
