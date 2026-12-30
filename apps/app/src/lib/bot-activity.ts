@@ -66,3 +66,11 @@ export async function markSeen(
 	}).catch(() => null);
 	return response && (response.ok || response.status === 409) ? true : null;
 }
+
+export async function markRead(workspaceId: string, bot: string, position: number): Promise<void> {
+	await fetch(`/api/workspaces/${workspaceId}/bots/${bot}/read`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ position }),
+	}).catch(() => null);
+}

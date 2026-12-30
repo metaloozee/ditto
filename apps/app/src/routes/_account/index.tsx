@@ -67,6 +67,7 @@ import { toast } from "#/components/ui/toast.tsx";
 import { MessagesSkeleton, WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	DOCKED,
+	useDocked,
 	type Draft,
 	listNames,
 	type TeamBot,
@@ -90,7 +91,7 @@ import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { CODE_RETURNS, type CodeReturn, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
-import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
+import { isUnseen, markRead, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot, type OpenedBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
@@ -226,6 +227,7 @@ const RING_MS = 1800;
 interface Session {
 	exchanges: Exchange[];
 	earlier: number | null;
+	botWroteAt: number;
 	override: Pair | undefined;
 	memory: Fact[];
 }
@@ -243,6 +245,7 @@ function captionOf({ result, assignment, thread }: Exchange): string | undefined
 const opened = (bot: OpenedBot): Session => ({
 	exchanges: arrived(bot.history, bot.pending),
 	earlier: bot.history.earlier,
+	botWroteAt: bot.history.botWroteAt ?? 0,
 	override: bot.override ?? undefined,
 	memory: bot.memory,
 });
@@ -830,14 +833,23 @@ function Home() {
 		onOpenConversation: select,
 	});
 	const isVisible = useVisible();
-	const isRead = isVisible && ready && !page && !desk.link.open && !threads.thread;
+	const docked = useDocked();
+	const isCoveredByWorkThread = workThreads.opened !== undefined && !docked;
+	const isRead =
+		isVisible && ready && !page && !desk.link.open && !threads.thread && !isCoveredByWorkThread;
 	const latest = desk.activity[botId];
+	const shownUpTo = session?.botWroteAt ?? 0;
+	const isUnread = shownUpTo > 0 && desk.unread.includes(botId);
 	usePolling({
-		read: async () => latest && markSeen(workspaceId, botId, latest.turn),
+		read: () =>
+			Promise.all([
+				isUnseen(latest) && markSeen(workspaceId, botId, latest.turn),
+				isUnread && markRead(workspaceId, botId, shownUpTo),
+			]),
 		onAnswer: () => {},
 		everyMs: SEEN_RETRY_MS,
-		enabled: isRead && isUnseen(latest),
-		subject: latest?.turn,
+		enabled: isRead && (isUnseen(latest) || isUnread),
+		subject: `${botId}:${latest?.turn}:${shownUpTo}`,
 	});
 	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
 	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
@@ -1014,6 +1026,10 @@ function Home() {
 				const someWaitEnded = waited.some(({ key }) => !stillWait.some((each) => each.key === key));
 				if (someWaitEnded) void refreshAccess();
 				changeExchanges(id, (all) => apply(all, event));
+				if (event.type === "turn" || event.type === "sync") {
+					const { botWroteAt = 0 } = event;
+					change(id, (was) => ({ botWroteAt: Math.max(was.botWroteAt, botWroteAt) }));
+				}
 				const ended = event.type === "turn" && event.turn.status !== "running";
 				const rejoined = event.type === "sync" && !fresh.current.delete(id);
 				if (ended || rejoined) {
@@ -1037,6 +1053,7 @@ function Home() {
 		ready,
 		workspaceId,
 		botId,
+		change,
 		changeExchanges,
 		refreshAccess,
 		refreshMemory,

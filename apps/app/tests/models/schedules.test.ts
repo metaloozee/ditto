@@ -17,11 +17,14 @@ import {
 	botConversation,
 	botPath,
 	deleteBot,
+	deskFrames,
 	evictBot,
 	failNext,
 	holdBot,
 	messages,
 	owner,
+	reportedReads,
+	setVisibility,
 	streamedReply,
 } from "./owner.ts";
 import {
@@ -591,9 +594,18 @@ describe("work that repeats", () => {
 		await refusesNext(signedIn);
 		await makeDue(signedIn, id);
 		await settledAs("failed", 2);
+		const page = await context.newPage();
+		const frames = deskFrames(page);
+		const unread = () => frames.at(-1)?.unread;
+		await open(page, "/");
+		await poll(async () => unread()).toEqual([]);
+		await setVisibility(page, "hidden");
+		const reads = reportedReads(page, botId);
 		await refusesNext(signedIn);
 		await makeDue(signedIn, id);
 		await settledAs("failed", 3);
+		await poll(async () => unread()).toEqual([botId]);
+		expect(reads).toEqual([]);
 		const asked = (await workersAiRequests(accountId)).length;
 		expect(await standings(signedIn)).toEqual(["failed", "stopped", "failed", "failed", "told"]);
 		const told = (await runs(signedIn)).at(-1)?.reply;

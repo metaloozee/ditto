@@ -142,6 +142,7 @@ export function useDesk({
 }): {
 	link: DeskLink;
 	activity: Readonly<Record<string, BotActivity>>;
+	unread: readonly string[];
 	waiting: string[];
 	main: ReactNode;
 	close: () => void;
@@ -154,6 +155,7 @@ export function useDesk({
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [activity, setActivity] = useState<Readonly<Record<string, BotActivity>>>({});
+	const [unread, setUnread] = useState<readonly string[]>([]);
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
@@ -179,6 +181,7 @@ export function useDesk({
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 				setOutsideTasks(frame.actions);
 				if (frame.activity) setActivity(frame.activity);
+				if (frame.unread) setUnread(frame.unread);
 			}),
 		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepReconnects, keepTasks],
 	);
@@ -390,6 +393,7 @@ export function useDesk({
 	const unanswered = requests.filter((request) => !request.answered);
 	return {
 		activity,
+		unread,
 		waiting: unanswered.flatMap(({ bot, conversation }) => [bot.id, conversation?.id ?? bot.id]),
 		link: {
 			pending: unanswered.length,

@@ -34,6 +34,7 @@ const frameSchema = z.object({
 	),
 	reconnects: z.array(z.object({ request: reconnectSchema, ...subject })),
 	activity: z.optional(z.record(z.string(), activitySchema)),
+	unread: z.optional(z.array(z.string())),
 	deleted: z.optional(z.array(memberSchema)),
 });
 
@@ -44,6 +45,7 @@ export interface DeskFrame {
 	actions: DeskAction[];
 	reconnects: DeskReconnect[];
 	activity?: Record<string, BotActivity>;
+	unread?: string[];
 	deleted?: Member[];
 }
 

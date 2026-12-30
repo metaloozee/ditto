@@ -1,8 +1,38 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
-import { deleteBot } from "../models/owner.ts";
+import {
+	signInWithGitHub,
+	gitHubUser,
+	keepSignedIn,
+	newVisitor,
+	newVisitorContext,
+	open,
+} from "../auth/visitor.ts";
+import { at, computerStatus } from "../models/computer.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	cuttable,
+	deleteBot,
+	deskFrames,
+	evictBot,
+	holdBot,
+	messages,
+	owner,
+	post,
+	reportedReads,
+	setVisibility,
+	writeBotStored,
+} from "../models/owner.ts";
+import {
+	INCLUDED_PAIR,
+	replyToNextTurnOf,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "../models/workers-ai.ts";
 
 interface Bot {
 	id: string;
@@ -292,4 +322,213 @@ describe("the owner creating a bot", () => {
 
 		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff]);
 	});
+});
+
+describe("which bots wrote while the owner was away (#215)", () => {
+	const poll = <T>(read: () => T | Promise<T>) => expect.poll(read, { timeout: 15_000 });
+
+	async function setUp() {
+		const account = await owner();
+		const { accountId, context, workspaceId, botId } = account;
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const answers = async (bot: "Ditto" | "Writer", text: string) => {
+			await replyToNextTurnOf(bot, { deltas: [text] }, accountId);
+			const id = bot === "Ditto" ? botId : writer;
+			expect((await post(context, workspaceId, id, "Go on.")).status).toBe(200);
+		};
+		const device = async (from: BrowserContext = context) => {
+			const page = await from.newPage();
+			const frames = deskFrames(page);
+			await open(page, "/");
+			await poll(() => frames.length).toBeGreaterThan(0);
+			return {
+				page,
+				unread: () => frames.at(-1)?.unread,
+				reload: async () => {
+					frames.length = 0;
+					await page.reload();
+					await poll(() => frames.length).toBeGreaterThan(0);
+				},
+				everUnread: () => frames.flatMap(({ unread }) => unread),
+				openWriter: () =>
+					page
+						.getByRole("button", { name: /^Writer/ })
+						.first()
+						.click(),
+			};
+		};
+		const elsewhere = async () =>
+			device(await newVisitorContext({ storageState: await context.storageState() }));
+		const read = (position: unknown, by = context, bot = writer) =>
+			by.request.post(`${botPath(workspaceId, bot)}/read`, { data: { position } });
+		return { ...account, writer, answers, device, elsewhere, read };
+	}
+
+	it("marks a bot whose conversation is closed, on each device and after a reload, until one opens it", async () => {
+		const { context, workspaceId, writer, answers, device, elsewhere } = await setUp();
+		const here = await device();
+		const there = await elsewhere();
+		expect(here.unread()).toEqual([]);
+
+		await answers("Writer", "The draft is ready.");
+		await poll(here.unread).toEqual([writer]);
+		await poll(there.unread).toEqual([writer]);
+		await here.reload();
+		expect(here.unread()).toEqual([writer]);
+
+		await there.openWriter();
+		await messages(there.page).getByText("The draft is ready.").waitFor();
+		await poll(there.unread).toEqual([]);
+		await poll(here.unread).toEqual([]);
+		await here.reload();
+		expect(here.unread()).toEqual([]);
+		expect((await computerStatus(context, workspaceId)).computer).toBe("stopped");
+	}, 60_000);
+
+	it("clears a message that arrives in the visible conversation, but not one in a hidden tab", async () => {
+		const { botId, answers, device } = await setUp();
+		const { page, unread } = await device();
+		const reads = reportedReads(page, botId);
+		await answers("Ditto", "Seen as it arrived.");
+		await poll(() => reads.length).toBeGreaterThan(0);
+		await poll(unread).toEqual([]);
+
+		await setVisibility(page, "hidden");
+		const readBefore = reads.length;
+		await answers("Ditto", "Said to a hidden tab.");
+		await messages(page).getByText("Said to a hidden tab.").waitFor();
+		await poll(unread).toEqual([botId]);
+		expect(reads).toHaveLength(readBefore);
+
+		await setVisibility(page, "visible");
+		await poll(unread).toEqual([]);
+	}, 60_000);
+
+	it("keeps the mark while the open page hasn't shown the newest message, and never moves the position back", async () => {
+		const { context, workspaceId, writer, answers, device, read } = await setUp();
+		const { page, unread, openWriter } = await device();
+		const line = await cuttable(page);
+		await page.reload();
+		const reads = reportedReads(page, writer);
+		await answers("Writer", "First draft.");
+		await openWriter();
+		await messages(page).getByText("First draft.").waitFor();
+		await poll(unread).toEqual([]);
+		const [first] = reads;
+
+		await line.cut();
+		await answers("Writer", "Second draft.");
+		const reported = reads.length;
+		await poll(() => reads.length).toBeGreaterThan(reported);
+		expect(new Set(reads)).toEqual(new Set([first]));
+		expect(unread()).toEqual([writer]);
+
+		line.restore();
+		await messages(page).getByText("Second draft.").waitFor();
+		await poll(unread).toEqual([]);
+		expect((await read(first)).status()).toBe(204);
+		expect((await device()).unread()).toEqual([]);
+		expect((await computerStatus(context, workspaceId)).computer).toBe("stopped");
+	}, 60_000);
+
+	it("still marks a bot that was cut off after it wrote and before the Workspace heard", async () => {
+		const { context, workspaceId, writer, answers, device } = await setUp();
+		const { unread } = await device();
+		const gate = await holdBot(context, workspaceId, writer, "tell-wrote");
+		const answered = answers("Writer", "Written just in time.").catch(() => undefined);
+		await gate.reached();
+		expect(unread()).toEqual([]);
+
+		await evictBot(context, workspaceId, writer);
+		await answered;
+
+		await poll(unread).toEqual([writer]);
+	}, 60_000);
+
+	it("marks a bot whose reply was cut off, once a page asks what became of it", async () => {
+		const { context, accountId, workspaceId, writer, device } = await setUp();
+		await replyToNextTurnOf("Writer", { deltas: ["Half a sent"], hold: true }, accountId);
+		const cut = post(context, workspaceId, writer, "Go on.").catch(() => undefined);
+		await poll(async () => JSON.stringify(await botStored(context, workspaceId, writer))).toContain(
+			"Half a sent",
+		);
+		await evictBot(context, workspaceId, writer);
+		await cut;
+
+		const { page, unread, openWriter } = await device();
+		await poll(unread).toEqual([writer]);
+		await openWriter();
+		await messages(page).getByText("Half a sent").waitFor();
+		await poll(unread).toEqual([]);
+	}, 60_000);
+
+	it("leaves conversations from before the marks alone, until the bot writes again", async () => {
+		const { context, workspaceId, writer, answers, device } = await setUp();
+		await writeBotStored(context, workspaceId, writer, {
+			"turn:old": {
+				id: "old",
+				pair: INCLUDED_PAIR,
+				message: "Write a draft.",
+				reply: "An old draft.",
+				status: "completed",
+				startedAt: "2026-12-01T09:00:00.000Z",
+				endedAt: "2026-12-01T09:01:00.000Z",
+			},
+		});
+		const logged = await context.request.post(`${botPath(workspaceId, writer)}/__test/log-stored`);
+		expect(logged.status()).toBe(204);
+		const { page, unread, everUnread, openWriter, reload } = await device();
+		await openWriter();
+		await messages(page).getByText("An old draft.").waitFor();
+		expect(everUnread()).toEqual([]);
+
+		await reload();
+		await answers("Writer", "A new draft.");
+		await poll(unread).toEqual([writer]);
+	}, 60_000);
+
+	it("gives no mark for a reply in a group thread", async () => {
+		const { context, accountId, workspaceId, writer, answers, device } = await setUp();
+		const { unread, everUnread } = await device();
+		const started = await context.request.post(at(workspaceId, "/threads"), {
+			data: { operation: crypto.randomUUID(), members: [writer] },
+		});
+		const { id } = (await started.json()) as { id: string };
+		await replyToNextTurnOf("Writer", { deltas: ["Said in the thread."] }, accountId);
+		const said = await context.request.post(at(workspaceId, `/threads/${id}/messages`), {
+			data: { operation: crypto.randomUUID(), text: "@everyone Go on." },
+		});
+		expect(said.status()).toBe(201);
+		await poll(async () =>
+			(await context.request.get(at(workspaceId, `/threads/${id}`))).text(),
+		).toContain("Said in the thread.");
+
+		await answers("Ditto", "Said in its own conversation.");
+		await poll(unread).toEqual([]);
+		expect(everUnread()).not.toContain(writer);
+	}, 60_000);
+
+	it("takes a read position only from the owner, for a bot of the team, and drops it with the bot", async () => {
+		const { context, workspaceId, writer, answers, device, read } = await setUp();
+		await answers("Writer", "Done.");
+		const { unread } = await device();
+		expect(unread()).toEqual([writer]);
+		const { context: signedOut } = await newVisitor();
+		const other = await signedIn();
+
+		expect((await read(1_000, other)).status()).toBe(404);
+		expect((await read(1_000, signedOut)).status()).toBe(401);
+		expect((await read(1_000, context, "bot-unknown")).status()).toBe(404);
+		for (const malformed of [undefined, "1000", 0, 1.5]) {
+			expect((await read(malformed)).status()).toBe(400);
+		}
+		expect(unread()).toEqual([writer]);
+
+		expect((await deleteBot(context, workspaceId, writer)).status).toBe(200);
+		await poll(unread).toEqual([]);
+		expect((await read(1_000)).status()).toBe(404);
+	}, 60_000);
 });

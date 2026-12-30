@@ -166,6 +166,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 const historySchema: z.ZodMiniType<History> = z.object({
 	turns: z.array(turnSchema),
 	earlier: z.nullable(z.number()),
+	botWroteAt: z.optional(z.number()),
 });
 
 const foundSchema: z.ZodMiniType<Found> = z.object({
