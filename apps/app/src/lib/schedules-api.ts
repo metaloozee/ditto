@@ -1,0 +1,113 @@
+import * as z from "zod/mini";
+
+import {
+	type LastRun,
+	type RepeatingRule,
+	type SchedulePause,
+	type ScheduleView,
+	WEEKDAYS,
+} from "#/bot-rpc.ts";
+import type { TeamSchedules } from "#/workspace-rpc.ts";
+
+import { memberSchema } from "./bots.ts";
+import { fetchParsed } from "./fetch-parsed.ts";
+import { refusalSchema, UNREACHABLE } from "./model-access-api.ts";
+
+const times = z.array(z.string());
+
+const ruleSchema: z.ZodMiniType<RepeatingRule> = z.union([
+	z.object({ every: z.literal("day"), times }),
+	z.object({ every: z.literal("week"), weekdays: z.array(z.enum(WEEKDAYS)), times }),
+	z.object({ every: z.literal("month"), monthDays: z.array(z.number()), times }),
+]);
+
+const lastRunSchema: z.ZodMiniType<LastRun> = z.object({
+	turn: z.string(),
+	due: z.string(),
+	outcome: z.optional(z.enum(["completed", "failed", "stopped"])),
+	problem: z.optional(z.string()),
+	skipped: z.optional(
+		z.object({
+			due: z.string(),
+			because: z.enum(["queued", "running", "owner", "model", "handed-on"]),
+			times: z.number(),
+		}),
+	),
+});
+
+const pauseSchema: z.ZodMiniType<SchedulePause> = z.union([
+	z.object({ by: z.literal("owner"), at: z.string() }),
+	z.object({ by: z.literal("failures"), at: z.string(), problem: z.optional(z.string()) }),
+]);
+
+const viewFields = {
+	id: z.string(),
+	what: z.string(),
+	asked: z.string(),
+	zone: z.string(),
+	when: z.union([
+		z.object({ kind: z.literal("once"), at: z.string() }),
+		z.object({ kind: z.literal("repeats"), rule: ruleSchema }),
+	]),
+	rule: z.optional(z.string()),
+	next: z.nullable(z.string()),
+	last: z.optional(lastRunSchema),
+	going: z.boolean(),
+	paused: z.optional(pauseSchema),
+	createdAt: z.string(),
+};
+
+const scheduleSchema: z.ZodMiniType<ScheduleView> = z.object(viewFields);
+
+export const schedulesSchema = z.object({ schedules: z.array(scheduleSchema) });
+
+export const teamSchedulesSchema: z.ZodMiniType<TeamSchedules> = z.object({
+	schedules: z.array(z.object({ ...viewFields, bot: memberSchema })),
+	missing: z.array(memberSchema),
+});
+
+const botSchedulesPath = (workspaceId: string, botId: string) =>
+	`/api/workspaces/${workspaceId}/bots/${botId}/schedules`;
+
+export async function readSchedules(
+	workspaceId: string,
+	botId: string,
+): Promise<ScheduleView[] | null> {
+	const path = botSchedulesPath(workspaceId, botId);
+	return (await fetchParsed(path, { cache: "no-store" }, schedulesSchema))?.schedules ?? null;
+}
+
+export const readAllSchedules = (workspaceId: string): Promise<TeamSchedules | null> =>
+	fetchParsed(
+		`/api/workspaces/${workspaceId}/schedules`,
+		{ cache: "no-store" },
+		teamSchedulesSchema,
+	);
+
+async function changeSchedule(
+	path: string,
+): Promise<{ changed: ScheduleView } | { refused: string }> {
+	const response = await fetch(path, { method: "POST" }).catch(() => null);
+	const answer: unknown = await response?.json().catch(() => null);
+	const changed = response?.ok && scheduleSchema.safeParse(answer).data;
+	if (changed) return { changed };
+	return { refused: refusalSchema.safeParse(answer).data?.error ?? UNREACHABLE };
+}
+
+export const pauseSchedule = (workspaceId: string, botId: string, id: string) =>
+	changeSchedule(`${botSchedulesPath(workspaceId, botId)}/${id}/pause`);
+
+export const resumeSchedule = (workspaceId: string, botId: string, id: string) =>
+	changeSchedule(`${botSchedulesPath(workspaceId, botId)}/${id}/resume`);
+
+export async function deleteSchedule(
+	workspaceId: string,
+	botId: string,
+	id: string,
+): Promise<"deleted" | { refused: string }> {
+	const path = `${botSchedulesPath(workspaceId, botId)}/${id}`;
+	const response = await fetch(path, { method: "DELETE" }).catch(() => null);
+	if (response?.ok || response?.status === 404) return "deleted";
+	const answer: unknown = await response?.json().catch(() => null);
+	return { refused: refusalSchema.safeParse(answer).data?.error ?? UNREACHABLE };
+}

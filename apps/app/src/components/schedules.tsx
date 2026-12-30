@@ -35,7 +35,7 @@ import {
 	whenInWords,
 	zoneInWords,
 } from "#/lib/schedule-words.ts";
-import type { Member } from "#/workspace-rpc.ts";
+import type { TeamSchedules } from "#/workspace-rpc.ts";
 
 export interface Clock {
 	here: string;
@@ -417,7 +417,7 @@ export function BotSchedules({
 	);
 }
 
-export type TeamSchedule = ScheduleView & { bot: Member };
+export type TeamSchedule = TeamSchedules["schedules"][number];
 
 export function AllSchedules({
 	read,
@@ -425,7 +425,7 @@ export function AllSchedules({
 	onRetry,
 	...clock
 }: Clock & {
-	read: { schedules: readonly TeamSchedule[]; missing: readonly Member[] } | null | undefined;
+	read: TeamSchedules | null | undefined;
 	doors: ScheduleDoors<TeamSchedule>;
 	onRetry: () => void;
 }) {

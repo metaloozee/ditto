@@ -128,6 +128,8 @@ export interface ScheduleView extends Pick<
 	going: boolean;
 }
 
+export type ScheduleChange = { changed: ScheduleView } | { refused: "over" | "passed" };
+
 export interface ScheduledRun extends DrawnFrom {
 	id: string;
 	schedule: string;
@@ -463,6 +465,10 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		turnId: string,
 	): Promise<{ kept: string } | { refused: string }>;
 	idleSoon(accountId: string): Promise<void>;
+	schedules(): Promise<ScheduleView[]>;
+	pauseSchedule(id: string): Promise<ScheduleChange | null>;
+	resumeSchedule(accountId: string, id: string): Promise<ScheduleChange | null>;
+	deleteSchedule(id: string): Promise<boolean>;
 }
 
 export type FactEdit =

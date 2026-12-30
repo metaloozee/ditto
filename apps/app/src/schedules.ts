@@ -1,4 +1,4 @@
-import type { RunEnd, Schedule, ScheduledRun, StillGoing } from "./bot-rpc.ts";
+import type { RunEnd, Schedule, ScheduledRun, ScheduleView, StillGoing } from "./bot-rpc.ts";
 import { nextRun, ruleInWords } from "./lib/schedule-rules.ts";
 import type { TransactionalKv } from "./timeline.ts";
 
@@ -7,6 +7,28 @@ export const SCHEDULED_WORK_LENGTH = 2_000;
 export const FAILURES_BEFORE_PAUSE = 3;
 
 const RECORD = "schedule:";
+
+const isGoing = ({ last }: Schedule) => last !== undefined && !last.outcome;
+
+const isListed = (schedule: Schedule) =>
+	schedule.next !== null || schedule.paused !== undefined || isGoing(schedule);
+
+export function viewOf(schedule: Schedule): ScheduleView {
+	const { id, what, asked, zone, when, next, last, paused, createdAt } = schedule;
+	return {
+		id,
+		what,
+		asked,
+		zone,
+		when,
+		...(when.kind === "repeats" && { rule: ruleInWords(when.rule) }),
+		next,
+		...(last && { last }),
+		going: isGoing(schedule),
+		...(paused && { paused }),
+		createdAt,
+	};
+}
 
 export class Schedules {
 	readonly #storage: TransactionalKv;
@@ -25,6 +47,15 @@ export class Schedules {
 		return this.#storage.kv.get<Schedule>(RECORD + id);
 	}
 
+	listed(): Schedule[] {
+		return this.all().filter(isListed);
+	}
+
+	getListed(id: string): Schedule | undefined {
+		const schedule = this.get(id);
+		return schedule && isListed(schedule) ? schedule : undefined;
+	}
+
 	orderedBy(operation: string): Schedule | undefined {
 		return this.all().find((schedule) => schedule.operation === operation);
 	}
@@ -34,7 +65,7 @@ export class Schedules {
 	}
 
 	unsettled(): Schedule[] {
-		return this.all().filter(({ last }) => last && !last.outcome);
+		return this.all().filter(isGoing);
 	}
 
 	keep(schedule: Schedule): void {

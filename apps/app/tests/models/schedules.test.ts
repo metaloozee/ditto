@@ -1,10 +1,12 @@
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import type { Schedule, Turn } from "../../src/bot-rpc.ts";
+import type { Schedule, ScheduleView, Turn } from "../../src/bot-rpc.ts";
+import { schedulesSchema, teamSchedulesSchema } from "../../src/lib/schedules-api.ts";
 import type { ScheduleDue } from "../../src/lib/test-stage.ts";
 import {
 	type ActionApproval,
 	type GroupThreadRecord,
+	type TeamSchedules,
 	type ThreadView,
 	type TimelineRecord,
 	WORK_THREAD_NAME,
@@ -785,4 +787,255 @@ describe("who can make a schedule", () => {
 		await scheduled(signedIn);
 		expect(await workersAiConversations(accountId)).toHaveLength(4);
 	}, 60_000);
+});
+
+type ListAction = "pause" | "resume" | "delete";
+
+async function change({ context, workspaceId, botId }: Owner, id: string, action: ListAction) {
+	const path = `${botPath(workspaceId, botId)}/schedules/${id}`;
+	return action === "delete"
+		? context.request.delete(path)
+		: context.request.post(`${path}/${action}`);
+}
+
+async function changed(signedIn: Owner, id: string, action: ListAction) {
+	const response = await change(signedIn, id, action);
+	expect(response.ok(), await response.text()).toBe(true);
+}
+
+async function listOf({ context, workspaceId, botId }: Owner, bot = botId) {
+	const response = await context.request.get(`${botPath(workspaceId, bot)}/schedules`);
+	expect(response.status()).toBe(200);
+	const sent = (await response.json()) as { schedules: ScheduleView[] };
+	expect(schedulesSchema.parse(sent)).toEqual(sent);
+	return sent.schedules;
+}
+
+async function allLists({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/schedules"));
+	expect(response.status()).toBe(200);
+	const sent = (await response.json()) as TeamSchedules;
+	expect(teamSchedulesSchema.parse(sent)).toEqual(sent);
+	return sent;
+}
+
+const evicted = ({ context, workspaceId, botId }: Owner) => evictBot(context, workspaceId, botId);
+
+async function holdTurn(signedIn: Owner, begin: () => Promise<unknown>) {
+	const { accountId } = signedIn;
+	await replyToNextWorkersAiTurn({ deltas: ["Working."], hold: true, account: accountId });
+	const begun = begin();
+	await poll(async () => (await turns(signedIn)).at(-1)?.reply).toBe("Working.");
+	return async () => {
+		await releaseWorkersAiTurn(accountId);
+		await begun;
+	};
+}
+
+describe("the lists of schedules", () => {
+	it("show the same schedule for the bot and for all, through a pause, a resume and a deletion", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const { id, next } = await repeated(signedIn);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { calls: [toSchedule()] }, accountId);
+		await replyToNextTurnOf("Writer", { deltas: ["It's set."] }, accountId);
+		await write(signedIn, ASKED, { bot: writer });
+
+		const listed = await listOf(signedIn);
+		expect(listed).toEqual([
+			{
+				id,
+				what: WHAT,
+				asked: ASKED_TO_REPEAT,
+				when: { kind: "repeats", rule: EVERY_WEEKDAY },
+				rule: EVERY_WEEKDAY_IN_WORDS,
+				zone: ZONE,
+				next,
+				going: false,
+				createdAt: expect.any(String),
+			},
+		]);
+		const theirs = await listOf(signedIn, writer);
+		expect(theirs).toMatchObject([{ what: WHAT, when: { kind: "once" } }]);
+		const bothLists = async () => {
+			const mine = await listOf(signedIn);
+			const { schedules: all, missing } = await allLists(signedIn);
+			expect(missing).toEqual([]);
+			expect(all.filter(({ bot }) => bot.id === botId)).toEqual(
+				mine.map((each) => ({ ...each, bot: expect.objectContaining({ id: botId }) })),
+			);
+			expect(all.filter(({ bot }) => bot.name === "Writer")).toMatchObject(theirs);
+			return mine;
+		};
+		expect(await bothLists()).toEqual(listed);
+
+		await changed(signedIn, id, "pause");
+		await evicted(signedIn);
+		expect(await bothLists()).toMatchObject([{ next: null, paused: { by: "owner" } }]);
+		expect((await onlySchedule(signedIn)).alarm).toBeNull();
+		await makeDue(signedIn, id);
+		await poll(async () => (await onlySchedule(signedIn)).alarm).toBeNull();
+
+		await changed(signedIn, id, "resume");
+		await evicted(signedIn);
+		expect(await bothLists()).toEqual(listed);
+		expect((await onlySchedule(signedIn)).alarm).toBe(Date.parse(next ?? ""));
+
+		await changed(signedIn, id, "delete");
+		await evicted(signedIn);
+		expect(await bothLists()).toEqual([]);
+		expect((await change(signedIn, id, "delete")).status()).toBe(404);
+		expect(await runs(signedIn)).toEqual([]);
+	}, 90_000);
+
+	it("say why one paused itself, and resuming starts its count of failures again", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const fails = async (count: number) => {
+			await refusesNext(signedIn);
+			await makeDue(signedIn, id);
+			await poll(async () => (await onlySchedule(signedIn)).failures).toBe(count);
+		};
+		for (const count of [1, 2, 3]) await fails(count);
+		const [paused] = await listOf(signedIn);
+		expect(paused).toMatchObject({
+			next: null,
+			going: false,
+			last: { outcome: "failed", problem: expect.any(String) },
+			paused: { by: "failures", problem: expect.any(String) },
+		});
+		await changed(signedIn, id, "pause");
+		expect(await listOf(signedIn)).toEqual([paused]);
+
+		await changed(signedIn, id, "resume");
+		const [resumed] = await listOf(signedIn);
+		expect(resumed).not.toHaveProperty("paused");
+		expect(Date.parse(resumed?.next ?? "")).toBeGreaterThan(Date.now());
+		await fails(1);
+		expect((await listOf(signedIn))[0]).not.toHaveProperty("paused");
+	}, 90_000);
+
+	it("show a run that is going, which pausing and deleting leave alone", async () => {
+		const signedIn = await setUp();
+		const { id } = await repeated(signedIn);
+		const finishFirst = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		expect(await listOf(signedIn)).toMatchObject([
+			{ going: true, last: { due: expect.any(String) } },
+		]);
+		await changed(signedIn, id, "pause");
+		expect(await listOf(signedIn)).toMatchObject([{ going: true, paused: { by: "owner" } }]);
+		await finishFirst();
+		await poll(async () => (await listOf(signedIn))[0]?.last?.outcome).toBe("completed");
+		expect(await listOf(signedIn)).toMatchObject([{ going: false, paused: { by: "owner" } }]);
+
+		await changed(signedIn, id, "resume");
+		const finishSecond = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		await changed(signedIn, id, "delete");
+		expect(await listOf(signedIn)).toEqual([]);
+		await finishSecond();
+		await poll(async () => (await runStatuses(signedIn)).at(-1)).toEqual({
+			status: "completed",
+			reply: "Working.",
+		});
+		expect(await listOf(signedIn)).toEqual([]);
+	}, 90_000);
+
+	it("drop a one-time schedule once its run is over, which can't be paused after it began", async () => {
+		const signedIn = await setUp();
+		const { id } = await scheduled(signedIn);
+		const finish = await holdTurn(signedIn, () => makeDue(signedIn, id));
+		expect(await listOf(signedIn)).toMatchObject([{ id, next: null, going: true }]);
+		expect((await change(signedIn, id, "pause")).status()).toBe(409);
+		await finish();
+		await poll(() => listOf(signedIn)).toEqual([]);
+		expect((await allLists(signedIn)).schedules).toEqual([]);
+		expect((await change(signedIn, id, "delete")).status()).toBe(404);
+	}, 60_000);
+
+	it.each(["pause", "delete"] as const)(
+		"never start a run that still waits in line at the %s",
+		async (action) => {
+			const signedIn = await setUp();
+			const { id } = await repeated(signedIn);
+			const finish = await holdTurn(signedIn, () => write(signedIn, "Draft the post."));
+			await makeDue(signedIn, id);
+			await poll(async () => (await listOf(signedIn))[0]?.going).toBe(true);
+			await changed(signedIn, id, action);
+			const left = await listOf(signedIn);
+			if (action === "delete") expect(left).toEqual([]);
+			else expect(left).toMatchObject([{ going: false, last: { outcome: "stopped" } }]);
+			await says(signedIn, "Nothing else.");
+			await finish();
+			await write(signedIn, "Anything else?");
+			expect(await runs(signedIn)).toEqual([]);
+		},
+		60_000,
+	);
+
+	it("resume a one-time schedule at its own time, unless that has passed", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const { id, next } = await scheduled(signedIn);
+		await changed(signedIn, id, "pause");
+		await changed(signedIn, id, "resume");
+		expect(await onlySchedule(signedIn)).toMatchObject({ next, alarm: Date.parse(next ?? "") });
+
+		await changed(signedIn, id, "pause");
+		const { alarm: _, ...kept } = await onlySchedule(signedIn);
+		const passed = { ...kept, when: { kind: "once", at: "2026-01-05T09:00" } };
+		const stored = `${botPath(workspaceId, botId)}/__test/stored`;
+		await context.request.put(stored, { data: { [`schedule:${id}`]: passed } });
+		expect((await change(signedIn, id, "resume")).status()).toBe(409);
+		expect(await listOf(signedIn)).toMatchObject([{ next: null, paused: { by: "owner" } }]);
+	});
+
+	it("name a bot that doesn't answer and show the others'", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const gate = await holdBot(context, workspaceId, writer, "schedule-list");
+		const { schedules: all, missing } = await allLists(signedIn);
+		expect(all.map((each) => each.id)).toEqual([id]);
+		expect(missing).toMatchObject([{ id: writer, name: "Writer" }]);
+		await gate.release();
+		expect((await allLists(signedIn)).missing).toEqual([]);
+	});
+
+	it("can be read without starting the computer or putting off idle work", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await repeated(signedIn);
+		const idle = async () =>
+			(await context.request.get(`${botPath(workspaceId, botId)}/__test/idle`)).json();
+		const before = await idle();
+		expect(before).toEqual({ due: expect.any(Number) });
+		await listOf(signedIn);
+		await allLists(signedIn);
+		expect(await idle()).toEqual(before);
+		expect((await computerStatus(context, workspaceId)).computer).toBe("stopped");
+	});
+
+	it("answer 404 to another account, and for a schedule or a bot there isn't", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const other = await owner();
+		const theirs = { ...signedIn, context: other.context };
+		for (const action of ["pause", "resume", "delete"] as const) {
+			expect((await change(theirs, id, action)).status()).toBe(404);
+			expect((await change(signedIn, "schedule-none", action)).status()).toBe(404);
+			expect((await change({ ...signedIn, botId: "bot-none" }, id, action)).status()).toBe(404);
+		}
+		for (const path of [
+			at(workspaceId, "/schedules"),
+			`${botPath(workspaceId, botId)}/schedules`,
+		]) {
+			expect((await other.context.request.get(path)).status()).toBe(404);
+			expect((await context.request.get(path)).status()).toBe(200);
+		}
+		expect(await listOf(signedIn)).toMatchObject([{ id, going: false }]);
+		expect((await listOf(signedIn))[0]).not.toHaveProperty("paused");
+	});
 });

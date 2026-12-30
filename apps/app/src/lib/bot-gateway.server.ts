@@ -9,6 +9,7 @@ import {
 	MESSAGE_LENGTH,
 	type MemoryMatch,
 	type Queued,
+	type ScheduleView,
 	type Untrusted,
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
@@ -42,7 +43,8 @@ const scheduleDueSchema = z.object({
 	at: z.optional(z.string()),
 	alarmOnly: z.optional(z.boolean()),
 });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish|schedule-list)$/;
+const SCHEDULE = /^\/schedules\/([a-z0-9-]+)(\/pause|\/resume)?$/;
 const SCHEDULE_DUE = /^\/__test\/schedules\/([a-z0-9-]+)\/due$/;
 const KEY_LIMIT = 64;
 const ZONE_LIMIT = 64;
@@ -52,6 +54,11 @@ const QUERY_LIMIT = 500;
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
 	busy: { status: 409, error: "The bot is reading a pasted list. Try again once it ends." },
+} as const;
+
+const UNCHANGED_SCHEDULE = {
+	over: "It has no run left to pause. Delete it to take it off the list.",
+	passed: "Its time passed while it was paused. Delete it, or ask the bot for a new time.",
 } as const;
 
 export const noSuchBot = () => Response.json({ error: "No such bot" }, { status: 404 });
@@ -170,6 +177,32 @@ export function messageIn(
 	};
 }
 
+async function schedulesRoute(
+	request: Request,
+	{ accountId }: Admitted,
+	bot: ReturnType<typeof env.BOT.getByName>,
+	path = "",
+): Promise<Response | undefined> {
+	const { method } = request;
+	if (path === "/schedules" && method === "GET") {
+		const schedules: ScheduleView[] = await bot.schedules();
+		return Response.json({ schedules }, { headers: { "cache-control": "no-store" } });
+	}
+	const [, id, action] = SCHEDULE.exec(path) ?? [];
+	if (!id || method !== (action ? "POST" : "DELETE")) return undefined;
+	const noSuchSchedule = () => Response.json({ error: "No such schedule" }, { status: 404 });
+	if (!action) {
+		const isDeleted: boolean = await bot.deleteSchedule(id);
+		return isDeleted ? new Response(null, { status: 204 }) : noSuchSchedule();
+	}
+	const answer: Awaited<ReturnType<BotRpc["pauseSchedule"]>> =
+		action === "/pause" ? await bot.pauseSchedule(id) : await bot.resumeSchedule(accountId, id);
+	if (!answer) return noSuchSchedule();
+	return "refused" in answer
+		? Response.json({ error: UNCHANGED_SCHEDULE[answer.refused] }, { status: 409 })
+		: Response.json(answer.changed);
+}
+
 export async function botRoute(
 	request: Request,
 	admitted: Admitted,
@@ -211,6 +244,8 @@ export async function botRoute(
 	}
 	const toConversation = await conversationRoute(request, admitted, bot, path);
 	if (toConversation) return toConversation;
+	const toSchedules = await schedulesRoute(request, admitted, bot, path);
+	if (toSchedules) return toSchedules;
 	if (path === "/turns" && method === "GET") {
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
