@@ -129,6 +129,7 @@ it("changes a bot's schedule by keyboard on a phone, in the panel and in Setting
 		page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
 	await open(page, "/");
+	await page.locator('[data-slot="sidebar-container"]').waitFor({ state: "detached" });
 	await page.getByRole("button", { name: /^Toggle Sidebar/ }).click();
 	await page.getByRole("button", { name: /^Writer/ }).click();
 	await page

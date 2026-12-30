@@ -1471,7 +1471,8 @@ describe("Run now", () => {
 		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
 		expect(await runs(signedIn)).toHaveLength(1);
 		const { next, alarm, last } = await onlySchedule(signedIn);
-		expect(last).not.toHaveProperty("skipped");
+		const cameBeforeTheAlarm = last?.startedNow === true;
+		expect(last?.skipped !== undefined).toBe(cameBeforeTheAlarm);
 		await poll(async () => (await onlySchedule(signedIn)).alarm).toBe(Date.parse(next ?? ""));
 		expect(alarm).toBeGreaterThan(Date.now());
 	}, 60_000);

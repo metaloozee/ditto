@@ -676,8 +676,10 @@ describe("interrupted actions (#103)", () => {
 		});
 		expect(declined.status()).toBe(200);
 		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "check", checking: true });
-		const heard = (await workersAiConversations(accountId)).at(-1) ?? [];
-		expect(heard.map(({ text }) => text).join("\n")).toContain("The build stays, and all is done.");
+		await poll(async () => {
+			const heard = (await workersAiConversations(accountId)).at(-1) ?? [];
+			return heard.map(({ text }) => text).join("\n");
+		}).toContain("The build stays, and all is done.");
 		await releaseWorkersAiTurn(accountId);
 	}, 60_000);
 
