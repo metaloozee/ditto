@@ -1403,6 +1403,7 @@ describe("schedules on the page", () => {
 		await poll(async () => (await lastOf(signedIn))?.outcome).toBe("completed");
 		const page = await signedIn.context.newPage();
 		await open(page, "/?panel=computer");
+		await act(runCards(page).last(), "Edit").waitFor();
 		await page.getByRole("tab", { name: "Schedules" }).click();
 		const panel = page.getByRole("tabpanel", { name: "Schedules" });
 		await panel.getByRole("button", { name: WHAT, expanded: false }).click();
