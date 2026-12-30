@@ -302,7 +302,8 @@ describe("scheduled work that is due", () => {
 		expect(asked).toContain(WHAT);
 
 		await messages(page).getByText("You scheduled this: call Ana.").waitFor();
-		expect(await messages(page).getByText(WHAT).count()).toBe(0);
+		await runCards(page).getByText("Once", { exact: true }).waitFor();
+		expect(await messages(page).locator("[data-variant=sent]").allInnerTexts()).toEqual([ASKED]);
 
 		const { log } = await botConversation(context, workspaceId, botId);
 		expect(log.filter(({ text }) => text === WHAT).map(({ speaker }) => speaker)).toEqual([
