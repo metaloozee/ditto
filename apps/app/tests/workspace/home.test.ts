@@ -1341,3 +1341,254 @@ describe("the work threads preview", () => {
 		}
 	}, 120_000);
 });
+
+describe("the schedules preview", () => {
+	const SUPPORT = "Sum up the support email that came in overnight";
+	const PRIYA = "Remind me to call Priya about the contract";
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor({
+			reducedMotion: "reduce",
+			timezoneId: "Europe/London",
+			...device,
+		});
+		await open(page, `/design/schedules?state=${encodeURIComponent(state)}`);
+		return page;
+	};
+	const cards = (page: Page, what = SUPPORT) =>
+		page.getByRole("group", { name: `Scheduled: ${what}`, exact: true });
+	const row = (page: Page, what: string) =>
+		page.getByRole("button", { name: what, expanded: false });
+	const isFocused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+
+	it.each([
+		["run", 2, "Pause"],
+		["paused itself", 2, "Resume"],
+		["skipped", 2, "Pause"],
+		["thread finished", 2, "Pause"],
+	])("offers a schedule's actions only on its newest card (%s)", async (state, count, action) => {
+		const page = await preview(state);
+		await expect.poll(() => cards(page).count()).toBe(count);
+		expect(await cards(page).first().getByRole("button").count()).toBe(0);
+		const newest = cards(page).last();
+		for (const name of [action, "Edit", "Delete"]) {
+			await newest.getByRole("button", { name: `${name} “${SUPPORT}”`, exact: true }).waitFor();
+		}
+	});
+
+	it("offers nothing on the cards of a deleted or a one-time schedule", async () => {
+		const deleted = await preview("deleted");
+		await expect.poll(() => cards(deleted).count()).toBe(2);
+		expect(await cards(deleted).getByRole("button").count()).toBe(0);
+		const once = await preview("one time");
+		await cards(once, PRIYA).getByText("Once").waitFor();
+		expect(await cards(once, PRIYA).getByRole("button").count()).toBe(0);
+	});
+
+	it("says why a run was skipped, why one failed, and which run a thread reports on", async () => {
+		const skipped = await preview("skipped");
+		await cards(skipped)
+			.last()
+			.getByText("Skipped today, 9:00 AM, because the last run was waiting for you.")
+			.waitFor();
+		const failed = await preview("failed");
+		await cards(failed)
+			.last()
+			.getByText("Gmail didn’t answer. The next run is tomorrow, 9:00 AM.")
+			.waitFor();
+		const reported = await preview("thread finished");
+		await cards(reported)
+			.last()
+			.getByText(/from the run today, 9:00 AM/)
+			.waitFor();
+	});
+
+	it("pauses and resumes from the card, keeping the focus on the button", async () => {
+		const page = await preview("run");
+		const pause = cards(page)
+			.last()
+			.getByRole("button", { name: /^Pause/ });
+		await pause.focus();
+		await page.keyboard.press("Enter");
+		const resume = cards(page)
+			.last()
+			.getByRole("button", { name: /^Resume/ });
+		await expect.poll(() => isFocused(resume)).toBe(true);
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(pause)).toBe(true);
+	});
+
+	it("tells which bots wrote beside their state, open, on the rail and in a closed section", async () => {
+		const open = await preview("unread and busy");
+		for (const [name, state] of [
+			["Writer", "Working"],
+			["Researcher", "Waiting for you"],
+			["Analyst", "Failed"],
+		]) {
+			await open
+				.getByRole("button", { name: new RegExp(`^${name}, new messages,.*${state}`) })
+				.waitFor();
+		}
+		const ditto = open.getByRole("button", { name: /^Ditto, new messages/ });
+		await ditto.click();
+		await ditto.waitFor({ state: "detached" });
+
+		const rail = await preview("unread, collapsed");
+		await rail.getByRole("button", { name: /^Writer, new messages/ }).waitFor();
+		expect(await rail.getByRole("button", { name: /^Analyst, new messages/ }).count()).toBe(0);
+		await rail.getByTitle("New messages").last().waitFor();
+
+		for (const state of ["unread, bots closed", "unread, bots closed, collapsed"]) {
+			const closed = await preview(state);
+			await closed.getByRole("button", { name: /^Bots.*New messages$/, expanded: false }).waitFor();
+			await closed.getByTitle("New messages").waitFor();
+		}
+		const read = await preview("all read");
+		await read.getByRole("button", { name: /^Writer/ }).waitFor();
+		expect(await read.getByTitle("New messages").count()).toBe(0);
+	});
+
+	it("puts the mark on the phone's sidebar button, beside the Desk's count", async () => {
+		const page = await preview("unread and busy, collapsed", PHONE);
+		const trigger = page.getByRole("button", {
+			name: "Toggle Sidebar · 1 request waiting on the Desk · New messages",
+			exact: true,
+		});
+		await trigger.click();
+		await page.getByRole("button", { name: /^Writer, new messages/ }).waitFor();
+	});
+
+	it.each([
+		["a wide screen", undefined],
+		["a phone", PHONE],
+	])("unfolds, pauses, runs and deletes a schedule by keyboard on %s", async (_, device) => {
+		const page = await preview("settings: schedules", device);
+		await row(page, SUPPORT).focus();
+		await page.keyboard.press("Enter");
+		await page.getByText(/^“Every weekday at 9, sum up/).waitFor();
+		await page.getByText("Today, 9:00 AM, finished").waitFor();
+
+		const act = (name: string) => page.getByRole("button", { name: `${name} “${SUPPORT}”` });
+		await act("Pause").focus();
+		await page.keyboard.press("Enter");
+		await page.getByText("Paused since today, 10:12 AM").waitFor();
+		await expect.poll(() => isFocused(act("Resume"))).toBe(true);
+		await page.keyboard.press("Enter");
+		await act("Run now").focus();
+		await page.keyboard.press("Enter");
+		await page.getByText("Running now").waitFor();
+		expect(await act("Run now").getAttribute("aria-disabled")).toBe("true");
+
+		await act("Delete").focus();
+		await page.keyboard.press("Enter");
+		await page.getByText(/A run that has started still finishes/).waitFor();
+		await expect
+			.poll(() => isFocused(page.getByRole("button", { name: "Keep schedule" })))
+			.toBe(true);
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(act("Delete"))).toBe(true);
+		await page.keyboard.press("Enter");
+		await page.getByRole("button", { name: "Delete schedule" }).click();
+		await act("Delete").waitFor({ state: "detached" });
+		expect(await row(page, SUPPORT).count()).toBe(0);
+	});
+
+	it("says which exceptions a schedule has, and offers only what it can still do", async () => {
+		const page = await preview("panel: every state");
+		await page.getByText("Paused after three failed runs in a row. Gmail didn’t answer.").waitFor();
+		await page.getByText("Paused since Thu, Dec 24, 5:00 PM").waitFor();
+		await page.getByText("Waiting for you").waitFor();
+		const passed = page.getByRole("button", { name: /Paused, and its time has passed/ });
+		await passed.click();
+		const buttons = page.getByRole("listitem").filter({ has: passed }).getByRole("button");
+		expect(await buttons.allInnerTexts()).toEqual([
+			expect.stringContaining(PRIYA),
+			expect.stringMatching(/^Run now/),
+			expect.stringMatching(/^Edit/),
+			expect.stringMatching(/^Delete/),
+		]);
+		const running = page.getByRole("listitem").filter({ hasText: /Priya.*Running now/s });
+		await running.getByRole("button", { name: PRIYA }).click();
+		await expect.poll(() => running.getByRole("button").count()).toBe(2);
+	});
+
+	it("warns of another time zone, and keeps the other bots when one doesn't answer", async () => {
+		const zones = await preview("settings: other time zone");
+		await zones
+			.getByText("Your browser is on New York time. These schedules run on London time.")
+			.waitFor();
+		await zones.getByText("Next: Tomorrow, 9:00 AM (4:00 AM here)").waitFor();
+
+		const page = await preview("settings: no answer");
+		await page.getByText("Analyst’s schedules didn’t load.").waitFor();
+		await row(page, SUPPORT).waitFor();
+		await page.getByRole("button", { name: /^Try again/ }).click();
+		await row(page, "Add the day’s sales").waitFor();
+	});
+
+	it.each([
+		["a wide screen", undefined],
+		["a phone", PHONE],
+	])("edits the days, times and zone of a schedule on %s", async (_, device) => {
+		const page = await preview("edit days", device);
+		const sheet = page.getByRole("dialog", { name: "Edit schedule" });
+		await sheet.getByText("Next run: tomorrow, 2:00 PM").waitFor();
+		await sheet.getByRole("combobox", { name: "Days of the week" }).press("Enter");
+		await page.getByRole("option", { name: "Friday" }).click();
+		await page.keyboard.press("Escape");
+		await sheet.getByText("Mon, Thu, and Fri").waitFor();
+
+		await sheet.getByRole("button", { name: "Add a time" }).press("Enter");
+		await expect.poll(() => isFocused(sheet.getByLabel("Time 2 of 2"))).toBe(true);
+		await sheet.getByLabel("Time 2 of 2").fill("14:20");
+		await sheet.getByText(/runs at most once an hour/).waitFor();
+		await sheet.getByRole("button", { name: "Save changes" }).click();
+		await expect.poll(() => isFocused(sheet.getByLabel("Time 1 of 2"))).toBe(true);
+		await sheet.getByRole("button", { name: "Remove 2:20 PM" }).press("Enter");
+		await expect.poll(() => isFocused(sheet.getByLabel("Time", { exact: true }))).toBe(true);
+
+		await sheet.getByRole("combobox", { name: /^Time zone/ }).click();
+		await page.getByRole("combobox", { name: "Search time zones" }).fill("new york");
+		await page.keyboard.press("Enter");
+		await sheet.getByText("Your browser is on London time, so that’s 7:00 PM here.").waitFor();
+		await sheet.getByRole("button", { name: "Save changes" }).click();
+		await sheet.waitFor({ state: "detached" });
+		await page.getByText("Every Monday, Thursday, and Friday at 2:00 PM, New York time").waitFor();
+	});
+
+	it("gives every control of the form a touch target on a phone, inside the screen", async () => {
+		const page = await preview("edit times", PHONE);
+		const sheet = page.getByRole("dialog", { name: "Edit schedule" });
+		await sheet.getByRole("button", { name: "Remove 6:00 PM" }).waitFor();
+		const boxes = await sheet
+			.locator("button, input:not([type=hidden]):not([aria-hidden])")
+			.evaluateAll((controls) =>
+				controls
+					.map((control) => {
+						const { height, right } = control.getBoundingClientRect();
+						return {
+							name: control.getAttribute("aria-label") ?? control.textContent,
+							height,
+							right,
+						};
+					})
+					.filter(({ height }) => height > 1),
+			);
+		expect(boxes.length).toBeGreaterThan(8);
+		expect(boxes.filter(({ height, right }) => height < 44 || right > 390)).toEqual([]);
+	});
+
+	it("doesn't say that nothing runs when only a schedule paused itself", async () => {
+		const page = await preview("desk");
+		await page.getByText("1 schedule paused itself after three failed runs.").waitFor();
+		expect(await page.getByText(/Nothing runs until you answer/).count()).toBe(0);
+		await page.getByRole("button", { name: `Resume “${SUPPORT}”` }).click();
+		await page.getByText("Resumed. The next run is tomorrow, 9:00 AM.").waitFor();
+		await page.getByText(/Settled on the Desk/).waitFor();
+
+		const mixed = await preview("desk with requests");
+		await mixed
+			.getByText("1 request from your bots is waiting for you, and 1 schedule paused itself.")
+			.waitFor();
+	});
+});
