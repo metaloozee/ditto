@@ -542,6 +542,25 @@ describe("the owner's own edit", () => {
 		const come: Schedule = { ...rest, next: null, last: { turn: "a-1", due: "2027-01-04T11:59" } };
 		expect(refusal(come, { when: { kind: "once", at: "2027-01-05T09:00" } })).toBe("over");
 	});
+
+	it("rewords a one-time run that waits to start, and calls it off for a later time", () => {
+		const once = { ...kept("a", "2027-01-04T11:59:00.000Z"), next: null };
+		const waiting: Schedule = { ...once, last: { turn: "a-1", due: "2027-01-04T11:59" } };
+		const change = (edit: Partial<ScheduleEdit>) => {
+			const answer = withEdit(waiting, { ...asIs(waiting), ...edit }, NOW, { isWaiting: true });
+			if ("refused" in answer) throw new Error(`Refused: ${answer.refused}`);
+			return answer;
+		};
+		const reworded = change({ what: "Say hello." });
+		expect(reworded).not.toHaveProperty("callsOffWaitingRun");
+		expect(reworded.edited).toMatchObject({ what: "Say hello.", next: null, last: waiting.last });
+		const moved = change({ when: { kind: "once", at: "2027-01-05T09:00" } });
+		expect(moved.callsOffWaitingRun).toBe(true);
+		expect(moved.edited).toMatchObject({
+			next: "2027-01-05T09:00:00.000Z",
+			last: { turn: "a-1", outcome: "stopped" },
+		});
+	});
 });
 
 describe("a run the owner starts", () => {
@@ -564,6 +583,20 @@ describe("a run the owner starts", () => {
 		const planned = schedules.takeDueRun("a", clock("09:00"), ({ id }) => ran.push(id));
 		expect(planned?.due).toBe("2027-01-01T09:00:00.000Z");
 		expect(new Set(ran).size).toBe(3);
+	});
+
+	it("keeps a one-time run due until it is over, however long that takes", () => {
+		const schedules = new Schedules(memoryStorage().storage);
+		const once = kept("a", "2027-01-01T09:00:00.000Z");
+		schedules.keep(once);
+		const run = schedules.takeRunNow("a", clock("08:59"), () => {});
+		expect(schedules.skipDueRun("a", clock("09:00"), "owner")).toBe(false);
+		expect(schedules.get("a")?.next).toBe(once.next);
+		expect(schedules.get("a")?.last).not.toHaveProperty("skipped");
+		schedules.settle("a", run?.id ?? "", { outcome: "completed" }, "now", () => {});
+		const planned = schedules.takeDueRun("a", clock("11:00"), () => {});
+		expect(planned?.due).toBe(once.next);
+		expect(schedules.get("a")?.next).toBeNull();
 	});
 
 	it("neither counts as a failure nor breaks the row", () => {

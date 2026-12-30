@@ -175,6 +175,15 @@ export const EVERY_STATE: TeamSchedule[] = [
 	{ ...SALES, going: true, last: { turn: "run", due: "2026-12-30T08:00:00Z" } },
 	{ ...SKIPPED, id: "waiting", bot: ANALYST },
 	{ ...PASSED, id: "passed", bot: ANALYST },
+	{
+		...PRIYA,
+		id: "in-line",
+		when: { kind: "once", at: "2026-12-30T09:00" },
+		next: null,
+		going: true,
+		waits: true,
+		last: { turn: "run", due: TODAY },
+	},
 ];
 
 export const SUMMARY =

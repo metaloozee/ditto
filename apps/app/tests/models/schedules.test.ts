@@ -19,12 +19,16 @@ import {
 	addSpecialist,
 	botConversation,
 	botPath,
+	chooseDefault,
+	connectKey,
 	deleteBot,
 	deskFrames,
+	disconnectOpenCode,
 	evictBot,
 	failNext,
 	holdBot,
 	messages,
+	openCodePair,
 	owner,
 	reportedReads,
 	setVisibility,
@@ -38,6 +42,8 @@ import {
 	scopeWorkersAiAccount,
 	useIncluded,
 	failNextWorkersAiRequest,
+	limitIncluded,
+	offerIncluded,
 	workersAiConversations,
 	workersAiRequests,
 } from "./workers-ai.ts";
@@ -572,6 +578,77 @@ describe("work that repeats", () => {
 		expect(last).not.toHaveProperty("outcome");
 	}, 60_000);
 
+	it("waits for its model, not in line, when the limit was known before it began", async () => {
+		const signedIn = await setUp();
+		const { context } = signedIn;
+		const { id } = await repeated(signedIn);
+		await limitIncluded(context, 0);
+		await makeDue(signedIn, id);
+		await poll(async () => (await listOf(signedIn))[0]?.waits).toBe(true);
+		await makeDue(signedIn, id);
+		await poll(() => lastOf(signedIn)).toMatchObject({ skipped: { because: "model", times: 1 } });
+		expect(await runs(signedIn)).toEqual([]);
+		expect((await onlySchedule(signedIn)).failures ?? 0).toBe(0);
+	}, 60_000);
+
+	it("fails without a model to run on, names it, and pauses after three, but keeps the owner's own message", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const { id } = await repeated(signedIn);
+		const finish = await holdTurn(signedIn, () => write(signedIn, "Draft the post."));
+		const sent = await context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+			data: { message: "Then the summary.", zone: ZONE },
+		});
+		expect(sent.status()).toBe(202);
+		await makeDue(signedIn, id);
+		await poll(async () => (await listOf(signedIn))[0]?.waits).toBe(true);
+		await offerIncluded(context, false);
+		await finish();
+		for (const count of [1, 2, 3]) {
+			if (count > 1) await makeDue(signedIn, id);
+			await poll(async () => (await onlySchedule(signedIn)).failures).toBe(count);
+		}
+		const problem =
+			"This run couldn’t start because its model, DeepSeek V4.1 Flash, is no longer offered. Choose another model.";
+		expect(await onlySchedule(signedIn)).toMatchObject({
+			next: null,
+			alarm: null,
+			paused: { by: "failures", problem },
+		});
+		expect(await standings(signedIn)).toEqual(["failed", "failed", "failed", "told"]);
+		expect((await runs(signedIn)).at(-1)?.reply).toContain(problem);
+
+		await says(signedIn, "Summed up.");
+		await useIncluded(context);
+		await poll(async () => (await turns(signedIn)).at(-1)).toMatchObject({
+			message: "Then the summary.",
+			reply: "Summed up.",
+		});
+	}, 90_000);
+
+	it("fails when no model is chosen, and when the one it began on is gone", async () => {
+		const signedIn = await setUp();
+		const { context, accountId } = signedIn;
+		const { id } = await repeated(signedIn);
+		for (let limited = 0; limited < 6; limited += 1) {
+			await failNextWorkersAiRequest({ status: 429, account: accountId });
+		}
+		await makeDue(signedIn, id);
+		await poll(() => standings(signedIn)).toEqual(["interrupted"]);
+		await offerIncluded(context, false);
+		await makeDue(signedIn, id);
+		await poll(async () => (await onlySchedule(signedIn)).failures).toBe(1);
+
+		await connectKey(context);
+		await chooseDefault(context, await openCodePair(context));
+		await disconnectOpenCode(context);
+		await makeDue(signedIn, id);
+		await poll(async () => (await onlySchedule(signedIn)).failures).toBe(2);
+		expect((await lastOf(signedIn))?.problem).toBe(
+			"This run couldn’t start because no model is chosen. Choose a default model in Settings.",
+		);
+	}, 90_000);
+
 	it("pauses after three failures, tells the owner without a model, and can still be cancelled", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;
@@ -1011,6 +1088,43 @@ describe("the lists of schedules", () => {
 		60_000,
 	);
 
+	it("pause and edit a one-time schedule whose run still waits in line", async () => {
+		const signedIn = await setUp();
+		const { id } = await scheduled(signedIn);
+		const finish = await holdTurn(signedIn, () => write(signedIn, "Draft the post."));
+		const waits = () => poll(async () => (await listOf(signedIn))[0]?.waits).toBe(true);
+		const later = { kind: "once", at: "2028-03-16T09:00" };
+		await makeDue(signedIn, id);
+		await waits();
+		await changed(signedIn, id, "pause");
+		expect(await listOf(signedIn)).toMatchObject([
+			{ going: false, paused: { by: "owner" }, last: { outcome: "stopped" } },
+		]);
+
+		await edited(signedIn, id, { when: later });
+		await changed(signedIn, id, "resume");
+		await makeDue(signedIn, id);
+		await waits();
+		await edited(signedIn, id, { when: { kind: "once", at: "2028-03-17T09:00" } });
+		const moved = await onlySchedule(signedIn);
+		expect(moved).toMatchObject({ next: "2028-03-17T13:00:00.000Z", last: { outcome: "stopped" } });
+		expect(moved.alarm).toBe(Date.parse(moved.next ?? ""));
+
+		await makeDue(signedIn, id);
+		await waits();
+		await edited(signedIn, id, { what: NEW_WORK, when: moved.when });
+		await says(signedIn, "Two gigabytes.");
+		await finish();
+		await poll(async () =>
+			(await runs(signedIn)).map(({ message, schedule, reply }) => [
+				message,
+				schedule?.asked,
+				reply,
+			]),
+		).toEqual([[NEW_WORK, NEW_WORK, "Two gigabytes."]]);
+		await poll(() => listOf(signedIn)).toEqual([]);
+	}, 90_000);
+
 	it("resume a one-time schedule at its own time, unless that has passed", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
@@ -1287,6 +1401,25 @@ describe("Run now", () => {
 			"completed",
 		]);
 	}, 90_000);
+
+	it("keeps a one-time run due while the run before it goes on, and starts it after", async () => {
+		const signedIn = await setUp();
+		const { id } = await scheduled(signedIn);
+		const finish = await holdTurn(signedIn, () => change(signedIn, id, "run"));
+		await makeDue(signedIn, id);
+		await poll(async () => {
+			const { alarm, next } = await onlySchedule(signedIn);
+			return next !== null && (alarm ?? 0) > Date.now();
+		}).toBe(true);
+		expect(await lastOf(signedIn)).not.toHaveProperty("skipped");
+		await says(signedIn, "Call Ana.");
+		await finish();
+		await poll(() => runStatuses(signedIn)).toEqual([
+			{ status: "completed", reply: "Working." },
+			{ status: "completed", reply: "Call Ana." },
+		]);
+		expect(await onlySchedule(signedIn)).toMatchObject({ next: null });
+	}, 60_000);
 
 	it("tries a one-time schedule without using it up", async () => {
 		const signedIn = await setUp();

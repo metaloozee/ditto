@@ -21,6 +21,7 @@ import { cn } from "#/lib/cn.ts";
 import {
 	asSentence,
 	capitalised,
+	hasBegunRun,
 	hereInWords,
 	isOver,
 	isPastItsTime,
@@ -137,7 +138,7 @@ export function useScheduleDoors<Shown extends ScheduleView>({
 					finalFocus={backTo}
 					title={`Delete “${name}”?`}
 					description={`It won’t run again. ${
-						asked?.schedule.going ? "A run that has started still finishes. " : ""
+						asked && hasBegunRun(asked.schedule) ? "A run that has started still finishes. " : ""
 					}What it already wrote stays in the conversation. You can’t undo this.`}
 					actions={
 						<>
@@ -183,13 +184,13 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 	const { onRun, onEdit } = doors;
 	const isBusy = (change: Change) => doors.busy?.id === id && doors.busy.change === change;
 	const about = <span className="sr-only"> “{what}”</span>;
-	const isTooLate = isPastItsTime(schedule, now);
+	const isTooLateToResume = paused && isPastItsTime(schedule, now);
 	const turn = paused ? "resume" : "pause";
 	return (
 		<div className="flex flex-wrap gap-2 max-md:*:data-[slot=button]:h-11">
 			{!isOver(schedule) && (
 				<>
-					{!isTooLate && (
+					{!isTooLateToResume && (
 						<Button
 							variant={!paused ? "outline" : isInList ? "secondary" : "default"}
 							loading={isBusy(turn)}
@@ -230,6 +231,7 @@ export function ScheduleButtons<Shown extends ScheduleView>({
 
 const NEWS_MARKS: Record<ScheduleNews["kind"], { icon?: typeof Clock01Icon; className: string }> = {
 	running: { className: "text-accent" },
+	waiting: { icon: Clock01Icon, className: "text-ink/70" },
 	skipped: { icon: Clock01Icon, className: "text-ink/70" },
 	paused: { icon: PauseCircleIcon, className: "text-ink/70" },
 	failed: { icon: Alert02Icon, className: "text-danger" },

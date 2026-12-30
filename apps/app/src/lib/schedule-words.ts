@@ -69,8 +69,10 @@ export function whenInWords(schedule: ScheduleView, now: number): string {
 	);
 }
 
-export const isOver = ({ when, next, paused }: ScheduleView) =>
-	when.kind === "once" && next === null && !paused;
+export const isOver = ({ when, next, paused, waits }: ScheduleView) =>
+	when.kind === "once" && next === null && !paused && !waits;
+
+export const hasBegunRun = ({ going, waits }: ScheduleView) => going && !waits;
 
 export const isPastItsTime = (schedule: ScheduleView, now: number) =>
 	(onceAt(schedule) ?? Infinity) <= now;
@@ -94,9 +96,10 @@ export function skippedInWords({ last, zone }: ScheduleView, now: number): strin
 
 export const asSentence = (words: string) => (/[.!?…]$/.test(words) ? words : `${words}.`);
 
-export function lastRunInWords({ last, zone, going }: ScheduleView, now: number): string {
+export function lastRunInWords({ last, zone, going, waits }: ScheduleView, now: number): string {
 	if (!last) return "None yet";
 	const at = capitalised(momentInWords(last.due, zone, now));
+	if (waits) return `${at}, waiting to start`;
 	if (going || !last.outcome) return `${at}, still going`;
 	if (last.outcome === "completed") return `${at}, finished`;
 	if (last.outcome === "stopped") return `${at}, stopped`;
@@ -104,7 +107,7 @@ export function lastRunInWords({ last, zone, going }: ScheduleView, now: number)
 }
 
 export type ScheduleNews = {
-	kind: "running" | "skipped" | "paused" | "failed";
+	kind: "running" | "waiting" | "skipped" | "paused" | "failed";
 	words: string;
 };
 
@@ -112,7 +115,8 @@ export function scheduleNews(schedule: ScheduleView, now: number): ScheduleNews[
 	const { going, last, paused, zone } = schedule;
 	const news: ScheduleNews[] = [];
 	const skipped = skippedInWords(schedule, now);
-	if (going) news.push({ kind: "running", words: "Running now" });
+	if (hasBegunRun(schedule)) news.push({ kind: "running", words: "Running now" });
+	else if (going) news.push({ kind: "waiting", words: "Waiting to start" });
 	if (paused?.by === "failures") {
 		const why = paused.problem ? ` ${asSentence(paused.problem)}` : "";
 		news.push({ kind: "failed", words: `Paused after three failed runs in a row.${why}` });

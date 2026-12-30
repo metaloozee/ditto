@@ -65,6 +65,7 @@ const viewFields = {
 	lastPlanned: z.optional(z.string()),
 	last: z.optional(lastRunSchema),
 	going: z.boolean(),
+	waits: z.optional(z.literal(true)),
 	paused: z.optional(pauseSchema),
 	createdAt: z.string(),
 };

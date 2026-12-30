@@ -141,6 +141,7 @@ export interface ScheduleView extends Pick<
 > {
 	rule?: string;
 	going: boolean;
+	waits?: true;
 }
 
 export interface ScheduleEdit {

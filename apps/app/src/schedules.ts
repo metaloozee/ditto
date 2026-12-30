@@ -28,7 +28,7 @@ const isGoing = ({ last }: Schedule) => last !== undefined && !last.outcome;
 const isListed = (schedule: Schedule) =>
 	schedule.next !== null || schedule.paused !== undefined || isGoing(schedule);
 
-export function viewOf(schedule: Schedule): ScheduleView {
+export function viewOf(schedule: Schedule, { isWaiting = false } = {}): ScheduleView {
 	const { id, what, asked, zone, when, next, lastPlanned, last, paused, createdAt } = schedule;
 	return {
 		id,
@@ -41,6 +41,7 @@ export function viewOf(schedule: Schedule): ScheduleView {
 		...(lastPlanned && { lastPlanned }),
 		...(last && { last }),
 		going: isGoing(schedule),
+		...(isWaiting && { waits: true }),
 		...(paused && { paused }),
 		createdAt,
 	};
@@ -94,8 +95,10 @@ export function withEdit(
 	schedule: Schedule,
 	sent: ScheduleEdit,
 	now: number,
-): { edited: Schedule } | { refused: EditRefusal } {
-	if (schedule.next === null && !schedule.paused) return { refused: "over" };
+	{ isWaiting = false } = {},
+): { edited: Schedule; callsOffWaitingRun?: true } | { refused: EditRefusal } {
+	const isOut = schedule.next === null && !schedule.paused;
+	if (isOut && !isWaiting) return { refused: "over" };
 	const what = sent.what.trim();
 	if (!what || what.length > SCHEDULED_WORK_LENGTH) return { refused: "words" };
 	const zone = timeZoneNamed(sent.zone);
@@ -105,25 +108,28 @@ export function withEdit(
 	const { when } = read;
 	const isSameTime =
 		zone === schedule.zone && JSON.stringify(when) === JSON.stringify(schedule.when);
-	const isDueAsBefore = isSameTime && schedule.next !== null;
+	const isDueAsBefore = isSameTime && (schedule.next !== null || isOut);
 	const next = isDueAsBefore
 		? schedule.next
 		: (firstRunAfter({ ...schedule, when, zone }, now) ?? null);
-	if (next === null) return { refused: "passed" };
+	if (next === null && !isDueAsBefore) return { refused: "passed" };
 	if (what === schedule.what && isSameTime) return { edited: schedule };
-	const { read: siteRead, appsRead, paused, failures, ...rest } = schedule;
+	const { read: siteRead, appsRead, paused, failures, last, ...rest } = schedule;
 	const isNewWork = what !== schedule.what;
 	const staysPaused = paused && firstRunAfter(schedule, now) !== undefined;
+	const callsOffWaitingRun = isOut && !isSameTime;
 	return {
+		...(callsOffWaitingRun && { callsOffWaitingRun }),
 		edited: {
 			...rest,
+			...(last && { last: callsOffWaitingRun ? { ...last, outcome: "stopped" } : last }),
 			...(isNewWork
 				? { what, asked: what }
 				: { ...(siteRead && { read: siteRead }), ...(appsRead && { appsRead }) }),
 			timeTheySet: timeInWords(when, zone),
 			zone,
 			when,
-			next: staysPaused ? null : new Date(next).toISOString(),
+			next: staysPaused || next === null ? null : new Date(next).toISOString(),
 			...(staysPaused && { paused }),
 			...(failures !== undefined && (staysPaused || !paused) && { failures }),
 		},
@@ -229,6 +235,7 @@ export class Schedules {
 			const found = this.#dueBy(id, now);
 			if (!found) return false;
 			const { schedule, due } = found;
+			if (schedule.when.kind === "once") return false;
 			const { last } = schedule;
 			const skipped = { due, because, times: (last?.skipped?.times ?? 0) + 1 };
 			const next = this.#nextAfter(schedule, due, now);

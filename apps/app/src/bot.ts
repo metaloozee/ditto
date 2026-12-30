@@ -75,7 +75,7 @@ import {
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
-import type { Fault, Grant, MetFault } from "./credentials-rpc.ts";
+import type { Fault, Grant, MetFault, NoModel } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { hasGitHubApp } from "./github-app.ts";
 import { instructionPrompt, type PendingInstruction, PendingInstructions } from "./instructions.ts";
@@ -776,6 +776,19 @@ const NO_MODEL = {
 		"This reply stopped because its model connection was removed. Choose a model and ask again.",
 	model: "This reply stopped because its model is no longer offered. Choose a model and ask again.",
 };
+
+const NO_PAIR: Pair = { connectionId: "none", model: "none" };
+
+function whyNoRun({ gone }: NoModel): string {
+	if (!gone) {
+		return "This run couldn’t start because no model is chosen. Choose a default model in Settings.";
+	}
+	const { what, pair } = gone;
+	const model = pair.name ?? pair.model;
+	return what === "model"
+		? `This run couldn’t start because its model, ${model}, is no longer offered. Choose another model.`
+		: `This run couldn’t start because the connection for its model, ${model}, was removed. Choose another model.`;
+}
 
 const isRefusal = (outcome: Outcome, answer: Response | "unreachable" | null) =>
 	outcome.ended === "failed" &&
@@ -2360,7 +2373,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const still = (await this.ctx.storage.get<string>("unfinished")) === turnId;
 			if (now?.status === "interrupted" && still && this.#running?.id !== turnId) {
 				if ("refused" in grant && grant.refused === "no-model") {
-					await this.#endWithoutModel(now, new Date().toISOString(), grant.gone);
+					await this.#endWithoutModel(now, new Date().toISOString(), grant.gone?.what);
 				} else {
 					await this.ctx.storage.delete("unfinished");
 					await this.#fail(now);
@@ -2455,7 +2468,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	#schedulesHeld(): SchedulesOfBot {
 		const pausedThemselves = this.#schedules.all().filter(pausedItself);
-		return { ids: this.#schedules.holding(), pausedThemselves: pausedThemselves.map(viewOf) };
+		return {
+			ids: this.#schedules.holding(),
+			pausedThemselves: pausedThemselves.map((schedule) => viewOf(schedule)),
+		};
 	}
 
 	async #tellSchedulesHeldNow(): Promise<void> {
@@ -2620,6 +2636,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	#viewOf(schedule: Schedule): ScheduleView {
+		return viewOf(schedule, { isWaiting: this.#waitingRuns().includes(schedule.id) });
+	}
+
 	#withdrawWaitingRun(schedule: string): void {
 		this.#keepInInbox((each) => !("run" in each && each.run.schedule === schedule));
 	}
@@ -2635,17 +2655,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async schedules(): Promise<ScheduleView[]> {
 		await this.#passHold("schedule-list");
-		return this.#schedules.listed().map(viewOf);
+		return this.#schedules.listed().map((schedule) => this.#viewOf(schedule));
 	}
 
 	pauseSchedule(id: string): Promise<ScheduleChange | null> {
 		return this.#inScheduleLine(async () => {
 			const schedule = this.#schedules.getListed(id);
 			if (!schedule) return null;
-			if (schedule.paused) return { changed: viewOf(schedule) };
-			if (schedule.next === null) return { refused: "over" };
+			if (schedule.paused) return { changed: this.#viewOf(schedule) };
 			const { last } = schedule;
 			const isWaiting = this.#waitingRuns().includes(id);
+			if (schedule.next === null && !isWaiting) return { refused: "over" };
 			const paused: Schedule = {
 				...schedule,
 				next: null,
@@ -2657,7 +2677,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				this.#withdrawWaitingRun(id);
 			});
 			await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
-			return { changed: viewOf(paused) };
+			return { changed: this.#viewOf(paused) };
 		});
 	}
 
@@ -2665,7 +2685,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#inScheduleLine(async () => {
 			const schedule = this.#schedules.getListed(id);
 			if (!schedule) return null;
-			if (!schedule.paused) return { changed: viewOf(schedule) };
+			if (!schedule.paused) return { changed: this.#viewOf(schedule) };
 			const { paused: _, failures: __, ...rest } = schedule;
 			const next = firstRunAfter(rest, Date.now());
 			if (next === undefined) return { refused: "passed" };
@@ -2677,7 +2697,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			});
 			const resumed: Schedule = { ...rest, next: new Date(next).toISOString() };
 			await this.#changingOnDesk(schedule, () => this.#schedules.keep(resumed));
-			return { changed: viewOf(resumed) };
+			return { changed: this.#viewOf(resumed) };
 		});
 	}
 
@@ -2696,9 +2716,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#inScheduleLine(async () => {
 			const schedule = this.#schedules.getListed(id);
 			if (!schedule) return null;
-			const answer = withEdit(schedule, edit, Date.now());
+			const isWaiting = () => this.#waitingRuns().includes(id);
+			const answer = withEdit(schedule, edit, Date.now(), { isWaiting: isWaiting() });
 			if ("refused" in answer) return answer;
-			const { edited } = answer;
+			const { edited, callsOffWaitingRun } = answer;
 			const alarm = `${SCHEDULE_DUE}:${id}`;
 			const next = edited.next === null ? undefined : Date.parse(edited.next);
 			if (next !== undefined) {
@@ -2710,14 +2731,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					payload: { accountId },
 				});
 			}
+			if (callsOffWaitingRun && !isWaiting()) return { refused: "over" };
 			await this.#changingOnDesk(schedule, () => {
 				this.ctx.storage.transactionSync(() => {
 					this.#schedules.keep(edited);
-					this.#rewordWaitingRun(edited);
+					if (callsOffWaitingRun) this.#withdrawWaitingRun(id);
+					else this.#rewordWaitingRun(edited);
 				});
 			});
 			if (next !== undefined) await this.#upkeep(this.#lifecycle.jobs.reschedule(alarm, next));
-			return { changed: viewOf(edited) };
+			return { changed: this.#viewOf(edited) };
 		});
 	}
 
@@ -2746,7 +2769,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					? this.#schedules.takeDueRun(id, now, handOver)
 					: this.#schedules.takeRunNow(id, now, handOver),
 			);
-			return { changed: viewOf(this.#schedules.get(id) ?? schedule) };
+			return { changed: this.#viewOf(this.#schedules.get(id) ?? schedule) };
 		});
 	}
 
@@ -2799,7 +2822,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #settleSchedules(): Promise<LifecycleJobOutcome> {
 		try {
 			await this.#open();
-			for (const { id } of this.#schedules.unsettled()) await this.#lastRunGoing(id);
+			for (const { id } of this.#schedules.unsettled()) {
+				if (await this.#lastRunGoing(id)) continue;
+				const next = this.#untilNextRun(id);
+				if (next && next.rescheduleAt <= Date.now()) {
+					await this.#lifecycle.jobs.reschedule(`${SCHEDULE_DUE}:${id}`, Date.now());
+				}
+			}
 			return undefined;
 		} catch (error) {
 			console.error("How scheduled work went wasn't noted:", error);
@@ -2836,6 +2865,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#tellSchedulesHeldNow();
 		}
 		return undefined;
+	}
+
+	async #whyInLine(accountId: string): Promise<"queued" | "model"> {
+		const { kv } = this.ctx.storage;
+		const unfinished = kv.get<string>("unfinished");
+		if (unfinished) {
+			return kv.get<Turn>(`turn:${unfinished}`)?.interruption ? "model" : "queued";
+		}
+		if (this.#running) return "queued";
+		const pair = await this.#pairToBeginOn();
+		const grant = pair === undefined ? undefined : await this.#grantWaiting(accountId, pair);
+		return grant && "refused" in grant && grant.refused === "interrupted" ? "model" : "queued";
 	}
 
 	#pauseNotice(paused: Schedule, run: string): Turn | undefined {
@@ -2924,8 +2965,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (held === "not-a-member") return undefined;
 				const going = await this.#lastRunGoing(id);
 				if (going) {
-					this.#schedules.skipDueRun(id, Date.now(), going);
-					return this.#untilNextRun(id);
+					const because = going === "queued" ? await this.#whyInLine(accountId) : going;
+					this.#schedules.skipDueRun(id, Date.now(), because);
+					if (because === "model") this.ctx.waitUntil(this.recover(accountId));
+					const following = this.#untilNextRun(id);
+					const isKeptDue = following && following.rescheduleAt <= Date.now();
+					return isKeptDue ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : following;
 				}
 				return await this.#startRun(accountId, id, (handOver) =>
 					this.#schedules.takeDueRun(id, Date.now(), handOver),
@@ -4421,7 +4466,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turn = this.#pausedNow(task, waits);
 		if (!turn) return undefined;
 		if ("refused" in grant && grant.refused === "no-model") {
-			await this.#fail({ ...turn, problem: NO_MODEL[grant.gone ?? "connection"] });
+			await this.#fail({ ...turn, problem: NO_MODEL[grant.gone?.what ?? "connection"] });
 			return undefined;
 		}
 		if ("refused" in grant) {
@@ -4558,6 +4603,38 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 		this.#broadcast({ type: "turn", turn: ended });
 		if (wrote) await this.#tellWroteNow(ended);
+	}
+
+	async #failWaitingRuns(missing: NoModel): Promise<void> {
+		if (!this.#waitingRuns().length) return;
+		await this.#settleSchedulesAt(Date.now() + CARRY_ON_BUSY_MS);
+		const at = new Date().toISOString();
+		const failed = this.ctx.storage.transactionSync(() => {
+			const turns = this.#inbox().flatMap((each): Turn[] =>
+				"run" in each
+					? [
+							{
+								id: each.run.id,
+								pair: missing.gone?.pair ?? NO_PAIR,
+								...openingOf(each),
+								reply: "",
+								status: "failed",
+								problem: whyNoRun(missing),
+								startedAt: at,
+								endedAt: at,
+							},
+						]
+					: [],
+			);
+			this.#keepInInbox((each) => !("run" in each));
+			for (const turn of turns) {
+				this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+				this.#log.append(openingMessage(turn));
+			}
+			return turns;
+		});
+		for (const turn of failed) this.#broadcast({ type: "turn", turn });
+		await this.#settleSchedulesAt(Date.now());
 	}
 
 	#waitForAnotherModel(unfinished: Turn): void {
@@ -4865,12 +4942,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (unfinished) {
 					if (this.#isWithdrawn(unfinished.id)) continue;
 					if (unfinished.status === "interrupted" || unfinished.status === "running") {
-						if (waitsForAnother) return this.#waitForAnotherModel(unfinished);
-						await this.#endWithoutModel(unfinished, new Date().toISOString(), grant.gone);
+						const isScheduled = unfinished.schedule ?? unfinished.reportsOnSchedule;
+						if (waitsForAnother && !isScheduled) return this.#waitForAnotherModel(unfinished);
+						await this.#endWithoutModel(unfinished, new Date().toISOString(), grant.gone?.what);
 					} else await this.ctx.storage.delete("unfinished");
 					continue;
 				}
-				return;
+				return this.#failWaitingRuns(grant);
 			}
 			const begins = unfinished?.id ?? (received && receivedId(received));
 			if (begins && this.#isWithdrawn(begins)) continue;

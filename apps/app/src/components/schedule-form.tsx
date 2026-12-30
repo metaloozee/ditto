@@ -34,6 +34,7 @@ import {
 import { clockInWords, LAST_DAY, ordinal } from "#/lib/schedule-rules.ts";
 import {
 	capitalised,
+	hasBegunRun,
 	hereInWords,
 	isPastItsTime,
 	momentInWords,
@@ -410,7 +411,7 @@ export function ScheduleForm({
 					</>
 				)}
 			</div>
-			{schedule.going && (
+			{hasBegunRun(schedule) && (
 				<p className="text-pretty text-ink/70">A run that has started isn’t changed.</p>
 			)}
 			{refusal && (
