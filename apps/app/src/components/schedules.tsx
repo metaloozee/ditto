@@ -357,7 +357,7 @@ function DidNotLoad({ whose, onRetry }: { whose: string; onRetry: () => void }) 
 					aria-hidden
 					className="relative top-0.5 size-4 shrink-0 text-danger"
 				/>
-				{whose} didn’t load.
+				<span className="min-w-0 wrap-anywhere">{whose} didn’t load.</span>
 			</span>
 			<Button variant="outline" className="max-md:h-11" onClick={onRetry}>
 				Try again<span className="sr-only"> to load {whose}</span>
