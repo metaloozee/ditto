@@ -36,8 +36,10 @@ import type {
 	ResumeAnswer,
 	RunEnd,
 	Schedule,
+	ScheduleChange,
 	ScheduledRun,
 	ScheduleTime,
+	ScheduleView,
 	StillGoing,
 	Turn,
 	TurnAppUse,
@@ -125,6 +127,7 @@ import {
 	MAX_SCHEDULES,
 	SCHEDULED_WORK_LENGTH,
 	Schedules,
+	viewOf,
 } from "./schedules.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -2593,15 +2596,85 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (schedule.next === null && !schedule.paused && !waiting.includes(id)) {
 				return { refused: "That one has already run, so there is nothing to cancel." };
 			}
-			this.ctx.storage.transactionSync(() => {
-				this.#schedules.forget(id);
-				this.#keepInInbox((each) => !("run" in each && each.run.schedule === id));
-			});
-			await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
-			await this.#tellSchedulesHeldNow();
+			await this.#dropSchedule(id);
 			return {
 				text: `Cancelled "${schedule.what}". It won't run${schedule.when.kind === "repeats" ? " again" : ""}.`,
 			};
+		});
+	}
+
+	#withdrawWaitingRun(schedule: string): void {
+		this.#keepInInbox((each) => !("run" in each && each.run.schedule === schedule));
+	}
+
+	async #dropSchedule(id: string): Promise<void> {
+		this.ctx.storage.transactionSync(() => {
+			this.#schedules.forget(id);
+			this.#withdrawWaitingRun(id);
+		});
+		await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
+		await this.#tellSchedulesHeldNow();
+	}
+
+	async schedules(): Promise<ScheduleView[]> {
+		await this.#passHold("schedule-list");
+		return this.#schedules.listed().map(viewOf);
+	}
+
+	pauseSchedule(id: string): Promise<ScheduleChange | null> {
+		return this.#inScheduleLine(async () => {
+			const schedule = this.#schedules.getListed(id);
+			if (!schedule) return null;
+			if (schedule.paused) return { changed: viewOf(schedule) };
+			if (schedule.next === null) return { refused: "over" };
+			const { last } = schedule;
+			const isWaiting = this.#waitingRuns().includes(id);
+			const paused: Schedule = {
+				...schedule,
+				next: null,
+				paused: { by: "owner", at: new Date().toISOString() },
+				...(last && isWaiting && { last: { ...last, outcome: "stopped" } }),
+			};
+			this.ctx.storage.transactionSync(() => {
+				this.#schedules.keep(paused);
+				this.#withdrawWaitingRun(id);
+			});
+			await this.#upkeep(this.#lifecycle.jobs.cancel(`${SCHEDULE_DUE}:${id}`));
+			return { changed: viewOf(paused) };
+		});
+	}
+
+	resumeSchedule(accountId: string, id: string): Promise<ScheduleChange | null> {
+		return this.#inScheduleLine(async () => {
+			const schedule = this.#schedules.getListed(id);
+			if (!schedule) return null;
+			if (!schedule.paused) return { changed: viewOf(schedule) };
+			const { paused: _, failures: __, ...rest } = schedule;
+			const { when, zone, last } = rest;
+			const now = Date.now();
+			const next =
+				when.kind === "repeats"
+					? nextRun(when.rule, zone, { after: now, ...(last && { last: Date.parse(last.due) }) })
+					: instantAt(when.at, zone);
+			if (!next || next.getTime() <= now) return { refused: "passed" };
+			await this.#lifecycle.jobs.push({
+				id: `${SCHEDULE_DUE}:${id}`,
+				fn: SCHEDULE_DUE,
+				time: next.getTime(),
+				payload: { accountId },
+			});
+			const resumed: Schedule = { ...rest, next: next.toISOString() };
+			this.#schedules.keep(resumed);
+			return { changed: viewOf(resumed) };
+		});
+	}
+
+	deleteSchedule(id: string): Promise<boolean> {
+		return this.#inScheduleLine(async () => {
+			if (!this.#schedules.getListed(id)) return false;
+			await this.#tellSchedulesHeldLater();
+			await this.#dropSchedule(id);
+			return true;
 		});
 	}
 
