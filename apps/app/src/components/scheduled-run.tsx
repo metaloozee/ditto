@@ -28,7 +28,7 @@ function RunCard({
 			data-align="start"
 			role="group"
 			aria-label={`Scheduled: ${what}`}
-			className="message-in w-full max-w-md gap-3 p-4"
+			className="message-in w-full max-w-md gap-3 p-4 not-last:mb-1"
 		>
 			<div className="flex flex-col gap-1">
 				<p dir="auto" className="line-clamp-3 font-medium text-pretty wrap-anywhere">
@@ -50,7 +50,6 @@ function RunCard({
 
 export function ScheduledRunCard({
 	run,
-	what,
 	isReport = false,
 	reply,
 	running,
@@ -63,7 +62,6 @@ export function ScheduledRunCard({
 	children,
 }: {
 	run: TurnSchedule;
-	what: string;
 	isReport?: boolean;
 	failure?: string;
 	stillThere?: ScheduleView;
@@ -79,7 +77,7 @@ export function ScheduledRunCard({
 		.filter(Boolean)
 		.join("\u00a0· ");
 	return (
-		<RunCard what={what} caption={caption}>
+		<RunCard what={run.what} caption={caption}>
 			{(reply || running) && (
 				<ReplyBubble bare text={reply} running={running} work={work} use={use} />
 			)}
@@ -108,10 +106,12 @@ export function ScheduledRunCard({
 
 export function SkippedRunCard({
 	schedule,
+	isNewest = true,
 	doors,
 	now,
 }: {
 	schedule: ScheduleView;
+	isNewest?: boolean;
 	doors: ScheduleDoors;
 	now: number;
 }) {
@@ -119,7 +119,9 @@ export function SkippedRunCard({
 	return (
 		skipped && (
 			<RunCard what={schedule.what} caption={skipped}>
-				<ScheduleButtons schedule={schedule} doors={doors} now={now} />
+				{isNewest && !isOver(schedule) && (
+					<ScheduleButtons schedule={schedule} doors={doors} now={now} />
+				)}
 			</RunCard>
 		)
 	);

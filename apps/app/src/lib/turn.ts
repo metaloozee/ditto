@@ -111,6 +111,7 @@ const scheduleSchema = z.object({
 	id: z.string(),
 	due: z.string(),
 	zone: z.string(),
+	what: z.string(),
 	asked: z.string(),
 	rule: z.optional(z.string()),
 	saysItPaused: z.optional(z.literal(true)),

@@ -58,6 +58,7 @@ export interface TurnSchedule {
 	id: string;
 	due: string;
 	zone: string;
+	what: string;
 	asked: string;
 	rule?: string;
 	saysItPaused?: true;
@@ -310,7 +311,12 @@ export type Untrusted =
 	| { kind: "app"; app: string }
 	| { kind: "bot"; bot: string };
 
-export function refOf(source: Untrusted | { kind: "message" }): string {
+const FROM_SCHEDULED_WORK = "scheduled";
+
+export const scheduledIn = (ref: string) =>
+	ref === FROM_SCHEDULED_WORK ? { scheduled: true as const } : {};
+
+export function refOf(source: Untrusted | { kind: "message"; scheduled?: true }): string {
 	switch (source.kind) {
 		case "computer":
 			return "the shared computer";
@@ -323,12 +329,12 @@ export function refOf(source: Untrusted | { kind: "message" }): string {
 		case "bot":
 			return source.bot;
 		case "message":
-			return "";
+			return source.scheduled ? FROM_SCHEDULED_WORK : "";
 	}
 }
 
 export type FactSource = (
-	| { kind: "message"; turnId: string }
+	| { kind: "message"; turnId: string; scheduled?: true }
 	| (Untrusted & { turnId?: string })
 ) & { at: string };
 

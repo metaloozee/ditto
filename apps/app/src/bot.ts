@@ -339,7 +339,7 @@ function openingOf(
 		const { schedule, what, asked, zone, due, rule, read, appsRead } = received.run;
 		return {
 			message: what,
-			schedule: { id: schedule, due, zone, asked, ...(rule && { rule }) },
+			schedule: { id: schedule, due, zone, what, asked, ...(rule && { rule }) },
 			...(read && { read }),
 			...appsReadIn({ appsRead }),
 		};
@@ -2728,18 +2728,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const { kv } = this.ctx.storage;
 		const failed = kv.get<Turn>(`turn:${run}`);
 		if (!failed?.schedule) return undefined;
-		const { zone, when, what, last, read, appsRead } = paused;
+		const { what, last, read, appsRead } = paused;
 		const at = new Date().toISOString();
-		const rule = when.kind === "repeats" ? ruleInWords(when.rule) : timeIn(zone, when.at);
 		return {
 			id: pauseNoticeOf(run),
 			pair: failed.pair,
 			message: what,
 			schedule: { ...failed.schedule, saysItPaused: true },
 			reply: [
-				`I paused work you scheduled, because its last ${FAILURES_BEFORE_PAUSE} runs in a row failed: “${oneLine(what)}”, ${rule} (${zone}).`,
+				`I paused this schedule, because its last ${FAILURES_BEFORE_PAUSE} runs in a row failed.`,
 				...(last?.problem ? [`What went wrong last: ${last.problem}`] : []),
-				"It doesn't run while it's paused. To end it for good, ask me to cancel it.",
+				"It doesn't run while it's paused. Choose Resume to start it again, or Delete to end it for good.",
 			].join("\n\n"),
 			status: "completed",
 			startedAt: at,
@@ -3377,7 +3376,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const read: Untrusted | undefined = appsRead
 			? { kind: "app", app: appsRead.join(" and ") }
 			: first;
-		return read ? { ...read, turnId, at } : { kind: "message", turnId, at };
+		if (read) return { ...read, turnId, at };
+		return { kind: "message", turnId, at, ...(running?.schedule && { scheduled: true }) };
 	}
 
 	async #quoted(turnIds: string[]): Promise<boolean> {

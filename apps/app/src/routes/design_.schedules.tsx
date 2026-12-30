@@ -63,15 +63,15 @@ interface Turn {
 	failure?: string;
 	schedule?: TurnSchedule;
 	reportsOnSchedule?: TurnSchedule;
-	what?: string;
 	inside?: ReactNode;
 	below?: ReactNode;
 }
 
-const runOf = ({ id, zone, asked, rule }: TeamSchedule, due: string): TurnSchedule => ({
+const runOf = ({ id, zone, what, asked, rule }: TeamSchedule, due: string): TurnSchedule => ({
 	id,
 	due,
 	zone,
+	what,
 	asked,
 	...(rule && { rule }),
 });
@@ -139,7 +139,6 @@ const RUNS = {
 				key: "today",
 				at: TODAY,
 				schedule: runOf(PRIYA, TODAY),
-				what: PRIYA.what,
 				reply: "It’s time to call Priya about the contract. She wants an answer by Monday.",
 			},
 		],
@@ -356,7 +355,6 @@ function RunPreview({ state }: { state: RunState }) {
 							<Conversation className="gap-2">
 								<ScheduledRunCard
 									run={run}
-									what={turn.what ?? SUPPORT.what}
 									isReport={Boolean(turn.reportsOnSchedule)}
 									reply={turn.reply ?? ""}
 									running={Boolean(turn.running)}

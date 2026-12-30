@@ -14,12 +14,21 @@ export type MemorySource =
 			exchange?: string;
 			when: string;
 			via?: string;
+			scheduled?: true;
 	  }
 	| { kind: "computer"; when: string }
 	| { kind: "site"; host: string; when: string }
 	| { kind: "email"; from: string; when: string }
 	| { kind: "app"; app: string; when: string }
 	| { kind: "bot"; bot: string; when: string };
+
+export const messageInWords = ({
+	via,
+	scheduled,
+}: Pick<Extract<MemorySource, { kind: "message" }>, "via" | "scheduled">) =>
+	scheduled
+		? `from scheduled work${via ? ` of ${via}` : ""}`
+		: `from your message${via ? ` to ${via}` : ""}`;
 
 export type UntrustedSource = Exclude<MemorySource, { kind: "message" }>;
 
