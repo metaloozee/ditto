@@ -5,7 +5,7 @@ import * as z from "zod/mini";
 
 import { BOT_ERASED, type Fact, type FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
-import type { AssignOrder, OrderingTurn } from "../workspace-rpc.ts";
+import type { AssignOrder, OrderingTurn, TeamSchedules } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed, noSuchBot } from "./bot-gateway.server.ts";
 import { memberSchema } from "./bots.ts";
@@ -374,6 +374,10 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return "refused" in answer
 			? Response.json({ error: answer.refused, work: answer.work }, { status: 409 })
 			: Response.json(answer);
+	}
+	if (rest === "/schedules" && method === "GET") {
+		const all: TeamSchedules = await admitted.workspace.schedules();
+		return Response.json(all, { headers: { "cache-control": "no-store" } });
 	}
 	const seen = SEEN_TURN.exec(rest);
 	if (seen && method === "POST") {

@@ -24,7 +24,7 @@ import type {
 	UsableApp,
 } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
-import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact, ScheduleView, Turn } from "./bot-rpc.ts";
 import { CodeOnComputer } from "./code-on-computer.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
 import { ComputerLifetime } from "./computer-lifetime.ts";
@@ -191,6 +191,7 @@ import type {
 	TaskAction,
 	TaskFile,
 	TaskView,
+	TeamSchedules,
 	WorkThreadView,
 	Team,
 	StopLoss,
@@ -993,6 +994,7 @@ const WATCH_COMMANDS_MS = 10_000;
 const WATCH_COMMANDS_TEST_MS = 1_000;
 
 const COMMAND_LOOKUP_MS = 30_000;
+const SCHEDULE_LIST_WAIT_MS = 3_000;
 
 const LOOK_AT_PUSHES_MS = 10_000;
 
@@ -2496,6 +2498,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (schedules.length) kv.put(SCHEDULES + bot, schedules);
 		else kv.delete(SCHEDULES + bot);
 		return "held";
+	}
+
+	async #schedulesOf(bot: string): Promise<ScheduleView[] | undefined> {
+		const answered = new AbortController();
+		const { signal } = answered;
+		const tooLate = scheduler
+			.wait(SCHEDULE_LIST_WAIT_MS, { signal })
+			.then(() => undefined)
+			.catch(() => undefined);
+		const asked: Promise<ScheduleView[]> = this.env.BOT.getByName(bot).schedules();
+		const list = asked.catch((error: unknown) => {
+			console.error("A bot's schedules weren't read:", error);
+			return undefined;
+		});
+		return Promise.race([list, tooLate]).finally(() => answered.abort());
+	}
+
+	async schedules(): Promise<TeamSchedules> {
+		const lists = await Promise.all(
+			this.#members().map(async (bot) => ({ bot, listed: await this.#schedulesOf(bot.id) })),
+		);
+		const left = lists.filter(({ bot }) => this.#member(bot.id));
+		return {
+			schedules: left.flatMap(({ bot, listed = [] }) => listed.map((each) => ({ ...each, bot }))),
+			missing: left.flatMap(({ bot, listed }) => (listed ? [] : [bot])),
+		};
 	}
 
 	handedOnIn(bot: string, turn: string): HandedOn {

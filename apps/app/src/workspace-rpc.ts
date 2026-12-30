@@ -14,6 +14,7 @@ import type {
 	FactChange,
 	FactEdit,
 	MovedFact,
+	ScheduleView,
 	TurnPublication,
 	TurnSteer,
 	TurnStatus,
@@ -705,6 +706,11 @@ export interface HandedOn {
 	reports: string[];
 }
 
+export interface TeamSchedules {
+	schedules: (ScheduleView & { bot: Member })[];
+	missing: Member[];
+}
+
 export type HeldSchedules = "held" | "full" | "not-a-member";
 
 export type ThreadRefused = { missing: true } | { refused: string };
@@ -1022,6 +1028,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	holdSchedules(bot: string, schedules: string[]): Promise<HeldSchedules>;
+	schedules(): Promise<TeamSchedules>;
 	handedOnIn(bot: string, turn: string): HandedOn;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
