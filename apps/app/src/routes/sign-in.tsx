@@ -12,7 +12,7 @@ import {
 	type Provider,
 } from "#/components/auth.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { getLastUsedMethod } from "#/lib/account.ts";
+import { getLastUsedMethod, redirectIfSignedIn } from "#/lib/account.ts";
 import { continueWith } from "#/lib/auth-client.ts";
 import {
 	resendAtFrom,
@@ -31,6 +31,7 @@ type SignInSearch = {
 };
 
 export const Route = createFileRoute("/sign-in")({
+	beforeLoad: redirectIfSignedIn,
 	head: () => ({ meta: [{ title: "Sign in · Ditto" }] }),
 	validateSearch: (search): SignInSearch => ({
 		step: oneOf(["verify"], search.step),

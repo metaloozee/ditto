@@ -44,8 +44,9 @@ it("doesn't link Google to a GitHub account with the same address or sign the vi
 	await open(page, "/");
 	expect(new URL(page.url()).pathname).toBe("/sign-in");
 
-	await continueWithGitHub(ownerVisit.page, owner);
-	await expect(methods(ownerVisit.page)).resolves.toEqual({
+	const returning = await newVisitor();
+	await continueWithGitHub(returning.page, owner);
+	await expect(methods(returning.page)).resolves.toEqual({
 		gitHubEnabled: true,
 		googleEnabled: false,
 	});

@@ -7,7 +7,9 @@ import {
 	continueWithGitHub,
 	gitHubUser,
 	newVisitor,
+	newVisitorContext,
 	open,
+	signInWithGitHub,
 } from "./visitor.ts";
 
 const path = (page: Page) => new URL(page.url()).pathname;
@@ -26,6 +28,20 @@ it("sends a signed-out visitor from an account page to sign-in", async () => {
 	expect(response.status).toBeLessThan(400);
 	expect(new URL(response.headers.get("location") ?? "", appUrl).pathname).toBe("/sign-in");
 });
+
+it.each(["/sign-in", "/sign-up"])(
+	"redirects a signed-in visitor from %s to their workspace",
+	async (route) => {
+		const context = await newVisitorContext();
+		await signInWithGitHub(context, gitHubUser());
+		const response = await context.request.get(route, { maxRedirects: 0 });
+		expect(response.status()).toBeGreaterThanOrEqual(300);
+		expect(response.status()).toBeLessThan(400);
+		expect(new URL(response.headers().location ?? route, appUrl).href).toBe(
+			new URL("/", appUrl).href,
+		);
+	},
+);
 
 it("signing out revokes the session on the server immediately", async () => {
 	const { context, page } = await newVisitor();
