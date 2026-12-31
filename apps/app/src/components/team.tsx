@@ -14,6 +14,7 @@ import type { Account } from "#/components/account.tsx";
 import { PanelAction } from "#/components/computer-panel.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
+import { LinkedText } from "#/components/linked-text.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -191,7 +192,9 @@ export function GroupThreadMessages({
 						<Conversation className="col-start-2 row-start-1">
 							{run.messages.map((message) => (
 								<ConversationBubble key={message.id} className="sm:max-w-full">
-									<ConversationContent>{message.text}</ConversationContent>
+									<ConversationContent>
+										<LinkedText>{message.text}</LinkedText>
+									</ConversationContent>
 								</ConversationBubble>
 							))}
 						</Conversation>

@@ -72,6 +72,33 @@ describe("a bot's lifetime conversation", () => {
 	});
 });
 
+describe("links in a bot's reply", () => {
+	it("open web addresses and published files, live and after a reload, but leave the owner's words", async () => {
+		const { context, workspaceId } = await owner();
+		const page = await context.newPage();
+		await connectKey(context);
+		const file = `/api/workspaces/${workspaceId}/files/published/prices.md`;
+		await replyToNextOpenCodeTurn({
+			deltas: ["It's https://example.com/iss", `ues/187. The report is at ${file}.`],
+		});
+		await open(page, "/");
+		await send(page, "Find https://example.com/mine");
+		const links = messages(page).getByRole("link");
+		const expectLinks = async () => {
+			await messages(page).getByText("The report is at prices.md.").waitFor();
+			expect(
+				await links.evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute("href")])),
+			).toEqual([
+				["https://example.com/issues/187", "https://example.com/issues/187"],
+				["prices.md", file],
+			]);
+		};
+		await expectLinks();
+		await page.reload();
+		await expectLinks();
+	}, 60_000);
+});
+
 describe("what a reply shows before its words come", () => {
 	it("says what the bot is doing, on a page opened meanwhile too, until the words come", async () => {
 		const { context, workspaceId, botId, accountId } = await owner();

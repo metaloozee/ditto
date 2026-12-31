@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { TextMorph } from "torph/react";
 
 import type { TurnWork } from "#/bot-rpc.ts";
+import { LinkedText } from "#/components/linked-text.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { useFollowEnd } from "#/hooks/use-follow-end.ts";
 import { useSteadyText } from "#/hooks/use-steady-text.ts";
@@ -90,7 +91,7 @@ export function ReplyBubble({
 						bare && "rounded-none! bg-transparent p-0",
 					)}
 				>
-					{shown}
+					<LinkedText>{shown}</LinkedText>
 				</ConversationContent>
 			)}
 			{status && <WorkStatus work={status} use={use} />}

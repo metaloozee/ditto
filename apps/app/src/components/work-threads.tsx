@@ -15,6 +15,7 @@ import { type ReactNode, useId, useState } from "react";
 
 import { AppTile } from "#/components/app-tile.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { LinkedText } from "#/components/linked-text.tsx";
 import { TaskSheet, UnsentNotice } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { PullRequestLinks } from "#/components/push-requests.tsx";
@@ -190,7 +191,9 @@ export function WorkThreadCard({
 			</div>
 			{result && (
 				<div className={cn("flex flex-col gap-3", inset)}>
-					<p className="text-pretty whitespace-pre-line wrap-anywhere">{result.text}</p>
+					<p className="text-pretty whitespace-pre-line wrap-anywhere">
+						<LinkedText>{result.text}</LinkedText>
+					</p>
 					<ResultExtras result={result} />
 				</div>
 			)}
@@ -295,7 +298,9 @@ const ResultExtras = ({
 
 export const WorkThreadReply = ({ result }: { result: WorkThreadResult }) => (
 	<ConversationBubble className="gap-3">
-		<ConversationContent className="whitespace-pre-line">{result.text}</ConversationContent>
+		<ConversationContent className="whitespace-pre-line">
+			<LinkedText>{result.text}</LinkedText>
+		</ConversationContent>
 		<ResultExtras result={result} />
 	</ConversationBubble>
 );
