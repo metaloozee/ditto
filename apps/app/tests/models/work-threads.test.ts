@@ -429,6 +429,40 @@ describe("a work thread (#193)", () => {
 		expect(await turns(signedIn, botId)).toEqual([]);
 	});
 
+	it("is known to its bot as stopped once the owner stops it, which starts no turn", async () => {
+		const signedIn = await setUp();
+		const { context, botId, accountId } = signedIn;
+		const said = "This work was stopped before it was done:";
+		const turnOf = (id: string, message: string) => ({ id, message });
+		await works(signedIn, "Working.", true);
+		const byOwner = await started(signedIn, botId, "One", turnOf("turn-1", "Look into whales."));
+		await running(signedIn, byOwner);
+		const byBot = await started(signedIn, botId, "Two", turnOf("turn-2", "Look into tea."));
+		await call(signedIn, "stopWorkThread", [botId, byBot.id, "a-turn"]);
+		const stopped = await context.request.post(
+			at(signedIn.workspaceId, `/work-threads/${byOwner.id}/stop`),
+		);
+		expect(stopped.status()).toBe(200);
+		await poll(async () => (await threadTurns(signedIn, byOwner.bot.id))[0]?.status).toBe(
+			"stopped",
+		);
+		await releaseWorkersAiTurn(accountId);
+		expect(await turns(signedIn, botId)).toEqual([]);
+
+		const notesAfter = async (message: string) => {
+			await says(signedIn, "Ditto", "Noted.");
+			await post(context, signedIn.workspaceId, botId, message);
+			const asked = (await askedOf(signedIn, "Ditto")).at(-1)?.said ?? [];
+			return asked.flatMap(({ text }) => (text.includes(said) ? [text] : []));
+		};
+		const notes = await notesAfter("Good morning.");
+		expect(notes).toHaveLength(1);
+		expect(notes[0]).toContain(byOwner.id);
+		expect(notes[0]).toContain("Look into whales.");
+		expect(notes[0]).not.toContain(byBot.id);
+		expect(await notesAfter("Good evening.")).toEqual(notes);
+	}, 60_000);
+
 	it("carries on after evictions, and its result is told once", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;

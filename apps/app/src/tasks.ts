@@ -32,6 +32,8 @@ import {
 	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
 	TASK_TITLE_LENGTH,
+	STOPPED_THREADS_LISTED,
+	type StoppedThread,
 	type TaskAction,
 	type TaskAuthority,
 	type TaskFile,
@@ -57,6 +59,8 @@ const isProposed = ({ state, waitsFor }: DelegatedTask) =>
 
 const isOverdue = ({ waitsFor }: DelegatedTask) =>
 	waitsFor?.kind === "check" && waitsFor.overdue === true;
+
+export const STOPPED_BY_OWNER = "owner";
 
 const hasStopped = ({ state, stoppedIn }: Kept) =>
 	state === "stalled" || state === "failed" || stoppedIn !== undefined;
@@ -586,6 +590,20 @@ export class Tasks {
 			this.#storage.kv.put<Kept>(`task:${id}`, { ...stopped, alert: this.#toRequester(stopped) });
 		});
 		return [id];
+	}
+
+	threadsStoppedUnheard(requester: string): StoppedThread[] {
+		return this.#all()
+			.filter(({ workThread, requester: its, state, stoppedIn, parent, alert }) => {
+				const stoppedItself = stoppedIn !== undefined && stoppedIn !== STOPPED_BY_OWNER;
+				const isTold = parent !== undefined && alert !== undefined;
+				return (
+					workThread && its.id === requester && state === "cancelled" && !stoppedItself && !isTold
+				);
+			})
+			.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+			.slice(-STOPPED_THREADS_LISTED)
+			.map(({ id, authority }) => ({ id, ownerWrote: authority.message }));
 	}
 
 	forgetWorkThreadsOf(requester: string): void {

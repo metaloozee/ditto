@@ -56,6 +56,7 @@ const ASKED = "Remind me on March 15 at 9 to call Ana.";
 const WHAT = "Remind the owner to call Ana.";
 const NINE_AFTER_THE_CLOCKS_CHANGE = "2028-03-15T09:00";
 const LISTED = "What is planned?";
+const STOPPED_WORK = "This work was stopped before it was done:";
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
@@ -1066,6 +1067,41 @@ describe("the lists of schedules", () => {
 		await write(signedIn, "Are you there?");
 		expect((await runStatuses(signedIn)).map(({ status }) => status)).toEqual(["stopped"]);
 	}, 90_000);
+
+	it.each(["while it works", "while it waits for the owner, behind a later message"])(
+		"tell the bot that a run was stopped %s, so its next turn doesn't do that work",
+		async (when) => {
+			const signedIn = await setUp();
+			const { id } = await repeated(signedIn);
+			if (when === "while it works") {
+				const finish = await holdTurn(signedIn, () => makeDue(signedIn, id));
+				await deletedWithRun(signedIn, id);
+				await finish();
+			} else {
+				await calls(signedIn, { name: "shell", arguments: { command: "rm -rf build" } });
+				await says(signedIn, "I'm not sure.");
+				await makeDue(signedIn, id);
+				await poll(() => standings(signedIn)).toEqual(["paused"]);
+				await says(signedIn, "Hello.");
+				await write(signedIn, "Good morning.");
+				expect(await lastAsked(signedIn)).not.toContain(STOPPED_WORK);
+				await deletedWithRun(signedIn, id);
+			}
+			await poll(() => standings(signedIn)).toEqual(["stopped"]);
+
+			await says(signedIn, "Oslo.");
+			await write(signedIn, "What is the capital of Norway?");
+			const asked = await lastAsked(signedIn);
+			expect(asked.split(STOPPED_WORK)).toHaveLength(2);
+			expect(asked.slice(asked.indexOf(STOPPED_WORK))).toContain(ASKED_TO_REPEAT);
+			expect(asked.endsWith("user: What is the capital of Norway?")).toBe(true);
+
+			await says(signedIn, "Stockholm.");
+			await write(signedIn, "And of Sweden?");
+			expect((await lastAsked(signedIn)).split(STOPPED_WORK)).toHaveLength(2);
+		},
+		90_000,
+	);
 
 	it("take what a deleted schedule's run asked the owner off the Desk", async () => {
 		const signedIn = await setUp();
