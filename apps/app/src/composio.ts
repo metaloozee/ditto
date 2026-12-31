@@ -26,7 +26,6 @@ const SIGN_IN_SCHEMES = ["OAUTH2", "OAUTH1", "DCR_OAUTH", "CIMD_OAUTH"];
 const toolkitSchema = z.object({
 	slug: z.string(),
 	name: z.string(),
-	composio_managed_auth_schemes: z.optional(z.array(z.string())),
 	meta: z.object({
 		description: z.optional(z.string()),
 		logo: z.optional(z.string()),
@@ -40,12 +39,7 @@ const authConfigSchema = z.object({
 	auth_scheme: z.optional(z.string()),
 	is_composio_managed: z.optional(z.boolean()),
 	status: z.string(),
-	credentials: z.optional(z.unknown()),
 });
-
-const askedScopesSchema = z.object({ scopes: z.union([z.string(), z.array(z.string())]) });
-
-const createdConfigSchema = z.object({ auth_config: z.object({ id: z.string() }) });
 
 const linkSchema = z.object({
 	redirect_url: z.string(),
@@ -134,14 +128,12 @@ export interface Toolkit {
 	description: string;
 	logo: string;
 	category?: string;
-	hasManagedSignIn: boolean;
 }
 
 export interface AuthConfig {
 	id: string;
 	toolkit: string;
 	managed: boolean;
-	scopes?: string[];
 }
 
 export interface Link {
@@ -208,15 +200,7 @@ const toolkitOf = (each: z.infer<typeof toolkitSchema>): Toolkit => ({
 	description: each.meta.description ?? "",
 	logo: each.meta.logo ?? "",
 	category: each.meta.categories?.[0]?.name,
-	hasManagedSignIn: (each.composio_managed_auth_schemes ?? []).some(isSignIn),
 });
-
-function scopesOf(credentials: unknown): string[] | undefined {
-	const asked = askedScopesSchema.safeParse(credentials).data?.scopes;
-	const each = typeof asked === "string" ? asked.split(/[\s,]+/) : asked;
-	const named = each?.filter((scope) => scope !== "");
-	return named?.length ? named : undefined;
-}
 
 const needsOf = (requirements: unknown): string[][] =>
 	(scopeNeedsSchema.safeParse(requirements).data?.all_of ?? []).flatMap((each) => {
@@ -265,7 +249,7 @@ function refusalOf(response: Response, text: string): Refusal {
 }
 
 interface Call {
-	method?: "GET" | "POST" | "DELETE";
+	method?: "GET" | "POST" | "PATCH" | "DELETE";
 	query?: Record<string, string | number | undefined>;
 	body?: unknown;
 	signal?: AbortSignal;
@@ -310,31 +294,11 @@ export class Composio {
 		});
 		return found
 			.filter((each) => each.status === "ENABLED" && isSignIn(each.auth_scheme))
-			.map((each) => {
-				const scopes = scopesOf(each.credentials);
-				return {
-					id: each.id,
-					toolkit: each.toolkit.slug,
-					managed: each.is_composio_managed !== false,
-					...(scopes && { scopes }),
-				};
-			});
-	}
-
-	async createManagedConfig(toolkit: string, scopes?: string): Promise<string> {
-		const made = await this.#ask("create a sign-in setup", "/auth_configs", createdConfigSchema, {
-			method: "POST",
-			body: {
-				toolkit: { slug: toolkit },
-				auth_config: {
-					type: "use_composio_managed_auth",
-					name: `ditto-${toolkit}`,
-					is_enabled_for_tool_router: true,
-					...(scopes ? { credentials: { scopes } } : {}),
-				},
-			},
-		});
-		return made.auth_config.id;
+			.map((each) => ({
+				id: each.id,
+				toolkit: each.toolkit.slug,
+				managed: each.is_composio_managed !== false,
+			}));
 	}
 
 	async link(authConfigId: string, userId: string, callbackUrl: string): Promise<Link> {
@@ -379,15 +343,37 @@ export class Composio {
 	}
 
 	async whoAmI({ accountId, userId, toolkit }: AccountOwnership): Promise<Identity> {
-		const answer = await this.#ask(
-			"read whose account it is",
-			`/tools/execute/${encodeURIComponent(`${toolkit.toUpperCase()}_WHO_AM_I`)}`,
-			whoAmISchema,
-			{ method: "POST", body: { connected_account_id: accountId, user_id: userId, arguments: {} } },
-		);
-		const who = answer.data.display_name?.trim();
-		const providerUser = providerUserOf(answer.data.data);
-		return { ...(who && { who }), ...(providerUser && { providerUser }) };
+		const path = `/tools/execute/${encodeURIComponent(`${toolkit.toUpperCase()}_WHO_AM_I`)}`;
+		const body = { connected_account_id: accountId, user_id: userId, arguments: {} };
+		try {
+			const { data } = await this.#ask("read whose account it is", path, whoAmISchema, {
+				method: "POST",
+				body,
+			});
+			const who = data.display_name?.trim();
+			const providerUser = providerUserOf(data.data);
+			return { ...(who && { who }), ...(providerUser && { providerUser }) };
+		} catch (error) {
+			const hasNoSuchTool = error instanceof ComposioFault && error.status === 404;
+			if (hasNoSuchTool) return {};
+			throw error;
+		}
+	}
+
+	async nameAccount(accountId: string, alias: string): Promise<"named" | "taken" | "gone"> {
+		const path = `/connected_accounts/${encodeURIComponent(accountId)}`;
+		try {
+			await this.#ask("name a connected account", path, z.unknown(), {
+				method: "PATCH",
+				body: { alias },
+			});
+			return "named";
+		} catch (error) {
+			const status = error instanceof ComposioFault ? error.status : undefined;
+			if (status === 409) return "taken";
+			if (status === 404) return "gone";
+			throw error;
+		}
 	}
 
 	async repositories({ accountId, userId }: AccountOwnership): Promise<ListedRepositories> {

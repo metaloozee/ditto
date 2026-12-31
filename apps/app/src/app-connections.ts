@@ -1,4 +1,3 @@
-import { asksOnlyToReadAndSend } from "./app-actions.ts";
 import {
 	type AccountOwnership,
 	type AuthConfig,
@@ -9,7 +8,12 @@ import {
 	type ProviderUser,
 	type Toolkit,
 } from "./composio.ts";
-import type { AppConnectRefusal, AppRepositories, AppReturn } from "./credentials-rpc.ts";
+import type {
+	AppConnectRefusal,
+	AppRepositories,
+	AppReturn,
+	NameRefusal,
+} from "./credentials-rpc.ts";
 import type {
 	App,
 	ConnectedApp,
@@ -28,8 +32,6 @@ import type { AnsweredVia, Reconnected, WorkspaceRpc } from "./workspace-rpc.ts"
 interface Particulars {
 	accessPage?: string;
 	hasRepositories?: boolean;
-	narrowestScopes?: string;
-	reachesGoogleMail?: boolean;
 	identifiesAccounts?: boolean;
 }
 
@@ -41,12 +43,11 @@ const PARTICULARS = new Map<string, Particulars>([
 		{
 			accessPage: "https://github.com/settings/applications",
 			hasRepositories: true,
-			narrowestScopes: "repo",
 			identifiesAccounts: true,
 		},
 	],
-	["gmail", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true, identifiesAccounts: true }],
-	["googlesuper", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true, identifiesAccounts: true }],
+	["gmail", { accessPage: GOOGLE_ACCESS, identifiesAccounts: true }],
+	["googlesuper", { accessPage: GOOGLE_ACCESS, identifiesAccounts: true }],
 ]);
 
 type AppDescription = Pick<App, "id" | "name" | "what" | "about" | "kind" | "logo">;
@@ -55,6 +56,7 @@ interface StoredConnection extends AccountOwnership {
 	id: string;
 	app: AppDescription;
 	who?: string;
+	alias?: string;
 	providerUser?: ProviderUser;
 	expired?: true;
 	connectedAt: string;
@@ -158,15 +160,9 @@ function appOf(described: AppDescription): App {
 	};
 }
 
-const needsOwnApp = ({ slug }: Toolkit) => PARTICULARS.get(slug)?.reachesGoogleMail === true;
-
-const asksForTooMuch = ({ toolkit, managed, scopes }: AuthConfig) =>
-	toolkit === "gmail" && !managed && scopes !== undefined && !asksOnlyToReadAndSend(scopes);
-
 function configFor(toolkit: Toolkit, configs: AuthConfig[]): AuthConfig | undefined {
-	const usable = configs.filter((each) => each.toolkit === toolkit.slug && !asksForTooMuch(each));
-	const own = usable.find((each) => !each.managed);
-	return needsOwnApp(toolkit) ? own : (own ?? usable[0]);
+	const usable = configs.filter((each) => each.toolkit === toolkit.slug);
+	return usable.find((each) => !each.managed) ?? usable[0];
 }
 
 const providerOf = ({ toolkit }: Grant) => (ONE_GOOGLE_GRANT.test(toolkit) ? "google" : toolkit);
@@ -192,8 +188,11 @@ function isSameAccount(one: StoredConnection, other: StoredConnection): boolean 
 	return isKnownByName ? one.who === other.who : isProvenSame(one, other);
 }
 
+const shownName = ({ who, alias }: StoredConnection) => who ?? alias;
+
 const accountOf = (connection: StoredConnection): EndedAccount => {
-	const { accountId, toolkit, providerUser, app, who } = connection;
+	const { accountId, toolkit, providerUser, app } = connection;
+	const who = shownName(connection);
 	return { accountId, toolkit, app, ...(providerUser && { providerUser }), ...(who && { who }) };
 };
 
@@ -254,12 +253,42 @@ export class AppConnections {
 	connected(): ConnectedApp[] {
 		return this.#connections()
 			.sort((a, b) => a.connectedAt.localeCompare(b.connectedAt))
-			.map(({ id, app, who, expired }) => ({
-				id,
-				app: appOf(app),
-				...(who && { who }),
-				...(expired && { expired }),
-			}));
+			.map((connection) => {
+				const { id, app, expired, connectedAt } = connection;
+				const who = shownName(connection);
+				return {
+					id,
+					app: appOf(app),
+					...(who && { who }),
+					...(who && !connection.who && { isNamedByOwner: true }),
+					...(expired && { expired }),
+					connectedAt,
+				};
+			});
+	}
+
+	async name(
+		connectionId: string,
+		alias: string,
+	): Promise<{ named: true } | { refused: NameRefusal }> {
+		const key = connectionKey(connectionId);
+		const connection = this.#kv.get<StoredConnection>(key);
+		if (!connection) return { refused: "not-connected" };
+		const composio = this.#composio();
+		if (!composio) return { refused: "off" };
+		try {
+			const answer = await composio.nameAccount(connection.accountId, alias);
+			if (answer === "taken") return { refused: "name-taken" };
+			const current = this.#kv.get<StoredConnection>(key);
+			if (answer === "gone" || current?.accountId !== connection.accountId) {
+				return { refused: "not-connected" };
+			}
+			const { alias: _, ...unnamed } = current;
+			this.#kv.put<StoredConnection>(key, { ...unnamed, ...(alias && { alias }) });
+			return { named: true };
+		} catch (error) {
+			return { refused: told(error) };
+		}
 	}
 
 	accountsOf(appId: string): { id: string; userId?: string }[] {
@@ -328,21 +357,9 @@ export class AppConnections {
 				composio.toolkits(),
 				composio.signInConfigs(),
 			]);
-			const apps = toolkits.flatMap((toolkit): App[] => {
-				const app = appOf(describe(toolkit));
-				const config = configFor(toolkit, configs);
-				if (config) {
-					const isUnconfirmed = toolkit.slug === "gmail" && !config.scopes;
-					return [{ ...app, ...(isUnconfirmed && { hasUnconfirmedAccess: true }) }];
-				}
-				if (!toolkit.hasManagedSignIn) return [];
-				if (!needsOwnApp(toolkit)) return [app];
-				const missingSetup =
-					configs.some(asksForTooMuch) && toolkit.slug === "gmail"
-						? "The Google app added for Gmail asks for more than reading and sending email. Whoever runs this Ditto needs to remove the rest."
-						: `${toolkit.name} needs a Google app of its own, and whoever runs this Ditto hasn’t added one.`;
-				return [{ ...app, missingSetup }];
-			});
+			const apps = toolkits
+				.filter((toolkit) => configFor(toolkit, configs))
+				.map((toolkit) => appOf(describe(toolkit)));
 			return { state: "ready", apps };
 		} catch (error) {
 			return { state: told(error) };
@@ -387,21 +404,15 @@ export class AppConnections {
 				composio.toolkit(appId),
 				composio.signInConfigs(appId),
 			]);
-			if (!toolkit) return { refused: "not-offered" };
-			const existing = configFor(toolkit, configs);
-			if (!existing && (needsOwnApp(toolkit) || !toolkit.hasManagedSignIn)) {
-				return { refused: "not-offered" };
-			}
-			const scopes = PARTICULARS.get(toolkit.slug)?.narrowestScopes;
-			const authConfigId =
-				existing?.id ?? (await composio.createManagedConfig(toolkit.slug, scopes));
+			const config = toolkit && configFor(toolkit, configs);
+			if (!config) return { refused: "not-offered" };
 
 			const attemptId = crypto.randomUUID();
 			const userId = this.#owner();
 			const back = new URL("/api/apps/return", this.#env.BETTER_AUTH_URL);
 			back.searchParams.set("owner", userId);
 			back.searchParams.set("attempt", attemptId);
-			const link = await composio.link(authConfigId, userId, back.href);
+			const link = await composio.link(config.id, userId, back.href);
 			const expiresAt = Math.min(link.expiresAt, Date.now() + LINK_LIFETIME_MS);
 			const dueAt = expiresAt + ANSWERS_EXPIRED_FOR_MS;
 			const attempt: Attempt = {
@@ -409,7 +420,7 @@ export class AppConnections {
 				accountId: link.accountId,
 				userId,
 				toolkit: toolkit.slug,
-				authConfigId,
+				authConfigId: config.id,
 				sessionId,
 				expiresAt,
 				...(replaces && { replaces }),
@@ -457,13 +468,16 @@ export class AppConnections {
 		this.#spend(returned.attemptId, attempt, adoptBy);
 		await this.#scheduleBy(adoptBy);
 		const account = await this.#settled(attempt, returned.failed);
-		const outcome = !account?.usable
+		const ended = !account?.usable
 			? problemOf(account)
 			: replaces
 				? await this.#replace(attempt, replaces, account)
 				: this.#adopt(attempt, account);
-		if (outcome !== "connected") await this.#deleteSoon(attempt.accountId);
-		return { outcome, app, ...askedBy };
+		if (typeof ended !== "string") {
+			return { outcome: "connected", app, connection: ended.connection, ...askedBy };
+		}
+		await this.#deleteSoon(attempt.accountId);
+		return { outcome: ended, app, ...askedBy };
 	}
 
 	async abandon(attemptId: string): Promise<void> {
@@ -516,13 +530,13 @@ export class AppConnections {
 	#adopt(
 		attempt: Attempt,
 		account: ConnectedAccount,
-	): "connected" | "failed" | "already-connected" {
+	): { connection: string } | "failed" | "already-connected" {
 		const connection = this.#connectionFrom(attempt, account);
 		return this.#storage.transactionSync(() => {
 			if (this.#isConnectedAlready(connection)) return "already-connected";
 			if (!this.#keepAccount(attempt.accountId)) return "failed";
 			this.#kv.put(connectionKey(connection.id), connection);
-			return "connected";
+			return { connection: connection.id };
 		});
 	}
 
@@ -530,7 +544,7 @@ export class AppConnections {
 		attempt: Attempt,
 		{ workspaceId, connection, asked }: Replaced,
 		account: ConnectedAccount,
-	): Promise<"connected" | "failed" | "not-asked" | "already-connected"> {
+	): Promise<{ connection: string } | "failed" | "not-asked" | "already-connected"> {
 		try {
 			const isAnswered =
 				asked && !(await this.#workspace(workspaceId).askedToReconnect(asked.request));
@@ -542,7 +556,7 @@ export class AppConnections {
 		const fresh = this.#connectionFrom(attempt, account);
 		const dueAt = Date.now();
 		await this.#scheduleBy(dueAt + TELL_AGAIN_MS);
-		const outcome = this.#storage.transactionSync(() => {
+		const ended = this.#storage.transactionSync(() => {
 			const lost = this.#kv.get<StoredConnection>(connectionKey(connection));
 			if (!lost) return "not-asked";
 			const same = isSameAccount(lost, fresh);
@@ -570,11 +584,11 @@ export class AppConnections {
 				dueAt: dueAt + TELL_AGAIN_MS,
 				tries: 0,
 			});
-			return "connected";
+			return { connection: same ? connection : fresh.id };
 		});
 		await this.#scheduleBy(dueAt);
-		if (outcome === "connected") await this.#tellReconnected(connection);
-		return outcome;
+		if (typeof ended !== "string") await this.#tellReconnected(connection);
+		return ended;
 	}
 
 	async #tellReconnected(connectionId: string): Promise<void> {
@@ -631,7 +645,8 @@ export class AppConnections {
 				}
 				if (!account?.usable) return account;
 				const known = await composio.whoAmI(attempt).catch(told);
-				return known === "unavailable" ? account : { ...account, ...known };
+				if (known === "unavailable") return account;
+				return { ...account, ...known, who: account.who ?? known.who };
 			}
 		} catch (error) {
 			told(error);

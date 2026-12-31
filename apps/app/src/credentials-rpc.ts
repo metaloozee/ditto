@@ -124,6 +124,10 @@ export type AppConnectRefusal =
 	| "not-asked"
 	| "not-connected";
 
+export type NameRefusal =
+	| Extract<AppConnectRefusal, "off" | "unavailable" | "not-connected">
+	| "name-taken";
+
 export interface AppReturn {
 	attemptId: string;
 	accountId?: string;
@@ -179,6 +183,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	turnAnswered(pair: Pair): Promise<void>;
 	check(connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
+	nameApp(connection: string, alias: string): Promise<{ named: true } | { refused: NameRefusal }>;
 	unrevokedApps(): Promise<UnrevokedApp[]>;
 	sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void>;
 	offeredApps(): Promise<OfferedApps>;

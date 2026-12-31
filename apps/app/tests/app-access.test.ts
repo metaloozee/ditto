@@ -38,8 +38,13 @@ async function withGitHub(...names: string[]) {
 			{
 				id: GITHUB,
 				app: { id: "github", name: "GitHub", what: "", kind: "", logo: "", hasRepositories: true },
+				connectedAt: "2026-12-02T12:00:00Z",
 			},
-			{ id: "mail", app: { id: "gmail", name: "Gmail", what: "", kind: "", logo: "" } },
+			{
+				id: "mail",
+				app: { id: "gmail", name: "Gmail", what: "", kind: "", logo: "" },
+				connectedAt: "2026-12-02T12:00:00Z",
+			},
 		],
 		repositories: async () => ({ repositories: available }),
 		written: (change) => change(),

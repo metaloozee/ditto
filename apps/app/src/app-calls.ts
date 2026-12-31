@@ -159,13 +159,8 @@ export class AppCalls {
 		if (offered.state !== "ready") return { unknown: offered.state };
 		const found = offered.apps.find(isAsked);
 		if (!found) return { unknown: "not-offered" };
-		const { id, name, logo, missingSetup } = found;
-		return {
-			missing: { id, name, logo },
-			accounts: 0,
-			holders: [],
-			...(missingSetup && { setup: missingSetup }),
-		};
+		const { id, name, logo } = found;
+		return { missing: { id, name, logo }, accounts: 0, holders: [] };
 	}
 
 	async find(

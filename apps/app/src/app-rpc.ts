@@ -90,7 +90,7 @@ export interface BotApps {
 }
 
 export type MissingApp =
-	| { missing: ShownApp; accounts: number; holders: string[]; setup?: string }
+	| { missing: ShownApp; accounts: number; holders: string[] }
 	| { switchedOn: ShownApp }
 	| { unknown: "not-offered" | "unavailable" | "off" };
 

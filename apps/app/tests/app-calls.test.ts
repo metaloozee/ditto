@@ -19,6 +19,7 @@ interface Repositories {
 const mailbox = (id: string, who?: string): ConnectedApp => ({
 	id,
 	app: MAIL,
+	connectedAt: "2026-12-02T12:00:00Z",
 	...(who && { who }),
 });
 
@@ -154,7 +155,11 @@ describe("a chosen repository", () => {
 		current: { id: number } | AppFailure,
 		more: Partial<CatalogueAction> = {},
 	) {
-		const account = { id: "code", app: { ...GITHUB, hasRepositories: true } };
+		const account = {
+			id: "code",
+			app: { ...GITHUB, hasRepositories: true },
+			connectedAt: "2026-12-02T12:00:00Z",
+		};
 		const code = withAccounts(
 			[account],
 			{

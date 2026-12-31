@@ -87,7 +87,7 @@ export async function comeBack(context: BrowserContext, callback: string) {
 }
 
 export async function connect(context: BrowserContext, consent: AppConsent, app = "github") {
-	await plan({ consent, ownGmailApp: true });
+	await plan({ consent });
 	return comeBack(context, await consentAt(context, await startConnecting(context, app)));
 }
 

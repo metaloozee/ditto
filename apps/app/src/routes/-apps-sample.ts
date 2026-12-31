@@ -105,6 +105,7 @@ export const CONNECTIONS: readonly AppConnection[] = [
 		id: "github-ada",
 		app: GITHUB,
 		who: "ada-lovelace",
+		connectedAt: "2026-12-02T12:00:00Z",
 		bots: ["Researcher", "Tester"],
 		rules: [
 			{ id: "comment", action: "Comment on an issue", effect: "allow" },
@@ -112,16 +113,30 @@ export const CONNECTIONS: readonly AppConnection[] = [
 			{ id: "merge", action: "Merge a pull request", effect: "deny" },
 		],
 	},
-	{ id: "gmail-home", app: GMAIL, who: "ada@example.com", bots: ["Support"], rules: [] },
+	{
+		id: "gmail-home",
+		app: GMAIL,
+		who: "ada@example.com",
+		connectedAt: "2026-12-03T12:00:00Z",
+		bots: ["Support"],
+		rules: [],
+	},
 	{
 		id: "gmail-work",
 		app: GMAIL,
 		who: "ada@acme.example",
 		expired: true,
+		connectedAt: "2026-12-09T12:00:00Z",
 		bots: ["Scheduler"],
 		rules: [],
 	},
-	{ id: "linear", app: appNamed("linear"), bots: [], rules: [] },
+	{
+		id: "linear",
+		app: appNamed("linear"),
+		connectedAt: "2026-12-12T12:00:00Z",
+		bots: [],
+		rules: [],
+	},
 ];
 
 const names = (owner: string, list: string) => list.split(" ").map((name) => `${owner}/${name}`);
@@ -173,7 +188,17 @@ export const OTHER_ACCOUNT = "ada@home.example";
 export const SUPPORT_APPS = botApps(
 	"Support",
 	[],
-	[...CONNECTIONS, { id: "gmail-other", app: GMAIL, who: OTHER_ACCOUNT, bots: [], rules: [] }],
+	[
+		...CONNECTIONS,
+		{
+			id: "gmail-other",
+			app: GMAIL,
+			who: OTHER_ACCOUNT,
+			connectedAt: "2026-12-14T12:00:00Z",
+			bots: [],
+			rules: [],
+		},
+	],
 );
 export const WRITER_APPS = botApps("Writer", []);
 

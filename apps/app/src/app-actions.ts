@@ -82,16 +82,6 @@ const REACHES_MAIL = new Set(["gmail", "googlesuper"]);
 
 const GOOGLE = "https://www.googleapis.com/auth";
 const GMAIL_ACCESS = [`${GOOGLE}/gmail.readonly`, `${GOOGLE}/gmail.send`];
-const SAYS_WHOSE_ACCOUNT = [
-	"openid",
-	"email",
-	"profile",
-	`${GOOGLE}/userinfo.email`,
-	`${GOOGLE}/userinfo.profile`,
-];
-
-export const asksOnlyToReadAndSend = (scopes: readonly string[]): boolean =>
-	scopes.every((each) => [...GMAIL_ACCESS, ...SAYS_WHOSE_ACCOUNT].includes(each));
 
 const MOVES_ATTACHMENTS = /_ATTACHMENTS?(_|$)/;
 

@@ -21,8 +21,7 @@ export type AppConsent =
 export type ComposioPlan = {
 	consent?: AppConsent;
 	linkExpiresAt?: string;
-	ownGmailApp?: boolean;
-	ownGmailScopes?: string;
+	setups?: Record<string, FakeSetup[]>;
 	catalogueDown?: boolean;
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
@@ -33,6 +32,8 @@ export type ComposioPlan = {
 	revoke?: 400 | 404 | 409 | 500 | "hold";
 	deleteDown?: boolean;
 };
+
+type FakeSetup = "own" | "managed" | "disabled";
 
 export type FakeAnswer = {
 	data?: unknown;
@@ -45,7 +46,13 @@ export type FakeAnswer = {
 	type?: string;
 };
 
-type FakeAuthConfig = { id: string; toolkit: string; managed: boolean; scopes?: unknown };
+type FakeAuthConfig = { id: string; toolkit: string; kind: FakeSetup };
+
+const SETUPS: Record<string, FakeSetup[]> = {
+	github: ["managed"],
+	gmail: ["own"],
+	stripe: ["managed"],
+};
 
 type FakeAccount = {
 	id: string;
@@ -56,6 +63,7 @@ type FakeAccount = {
 	who?: string;
 	providerId?: string;
 	label?: string;
+	alias?: string;
 	error?: string;
 };
 
@@ -91,6 +99,12 @@ const TOOLKITS = [
 		"Gmail",
 		"Email",
 		"Gmail is Google’s email service, featuring spam protection and search functions",
+	),
+	toolkit(
+		"googlecalendar",
+		"Google Calendar",
+		"Scheduling",
+		"Google Calendar is a scheduling service, offering reminders",
 	),
 	toolkit(
 		"stripe",
@@ -258,9 +272,12 @@ export function fakeComposio() {
 	const requests: ComposioRequest[] = [];
 	const accounts = new Map<string, FakeAccount>();
 	const links = new Map<string, { account: FakeAccount; callback: string }>();
-	const configs: FakeAuthConfig[] = [];
 	const sessions = new Map<string, FakeSession>();
 	let plan: ComposioPlan = {};
+	const configs = (): FakeAuthConfig[] =>
+		Object.entries({ ...SETUPS, ...plan.setups }).flatMap(([slug, kinds]) =>
+			kinds.map((kind) => ({ id: `ac_${kind}_${slug}`, toolkit: slug, kind })),
+		);
 	const marked = (found: (typeof ACTIONS)[number]) => ({
 		...found,
 		tags: plan.marks?.[found.slug] ?? found.tags,
@@ -398,47 +415,21 @@ export function fakeComposio() {
 		}
 		if (path === "/auth_configs" && method === "GET") {
 			const wanted = url.searchParams.get("toolkit_slug");
-			const own = plan.ownGmailApp
-				? [{ id: "ac_own_gmail", toolkit: "gmail", managed: false }]
-				: [];
 			return list(
-				[...own, ...configs]
+				configs()
 					.filter((each) => !wanted || each.toolkit === wanted)
 					.map((each) => ({
 						id: each.id,
 						toolkit: { slug: each.toolkit },
 						auth_scheme: "OAUTH2",
-						is_composio_managed: each.managed,
-						status: "ENABLED",
-						credentials: {
-							client_id: "SECRETMARKER",
-							...(!each.managed && plan.ownGmailScopes && { scopes: plan.ownGmailScopes }),
-						},
+						is_composio_managed: each.kind !== "own",
+						status: each.kind === "disabled" ? "DISABLED" : "ENABLED",
+						credentials: { client_id: "SECRETMARKER" },
 					})),
 			);
 		}
-		if (path === "/auth_configs" && method === "POST") {
-			const { toolkit: named, auth_config: wanted } = body as {
-				toolkit: { slug: string };
-				auth_config: { credentials?: { scopes?: unknown } };
-			};
-			const made = {
-				id: `ac_${randomUUID()}`,
-				toolkit: named.slug,
-				managed: true,
-				scopes: wanted.credentials?.scopes,
-			};
-			configs.push(made);
-			return json(201, {
-				toolkit: { slug: made.toolkit },
-				auth_config: { id: made.id, auth_scheme: "OAUTH2", is_composio_managed: true },
-			});
-		}
 		if (path === "/connected_accounts/link" && method === "POST") {
-			const config =
-				body.auth_config_id === "ac_own_gmail"
-					? { id: "ac_own_gmail", toolkit: "gmail" }
-					: configs.find(({ id }) => id === body.auth_config_id);
+			const config = configs().find(({ id }) => id === body.auth_config_id);
 			if (!config) return refuse(404, "AuthConfig_NotFound");
 			const account: FakeAccount = {
 				id: `ca_${randomUUID()}`,
@@ -476,6 +467,7 @@ export function fakeComposio() {
 						id: each.id,
 						status: each.status,
 						status_reason: null,
+						alias: each.alias ?? null,
 						is_disabled: false,
 						toolkit: { slug: each.toolkit },
 						auth_config: { id: each.config, auth_scheme: "OAUTH2", is_disabled: false },
@@ -503,6 +495,22 @@ export function fakeComposio() {
 			const connected_account = { id: account.id, status: account.status };
 			return json(200, { revoked_tokens, connected_account });
 		}
+		if (path.startsWith("/connected_accounts/") && method === "PATCH") {
+			const account = accounts.get(path.slice("/connected_accounts/".length));
+			if (!account) return refuse(404, "ConnectedAccount_NotFound");
+			const alias = String(body.alias);
+			const isTaken = [...accounts.values()].some(
+				(each) =>
+					each !== account &&
+					alias !== "" &&
+					each.owner === account.owner &&
+					each.toolkit === account.toolkit &&
+					each.alias === alias,
+			);
+			if (isTaken) return refuse(409, "ConnectedAccount_DuplicateAlias");
+			account.alias = alias || undefined;
+			return json(200, { success: true, id: account.id, status: account.status });
+		}
 		if (path.startsWith("/connected_accounts/") && method === "DELETE") {
 			if (plan.deleteDown) return refuse(500, "Internal");
 			const gone = accounts.delete(path.slice("/connected_accounts/".length));
@@ -510,13 +518,16 @@ export function fakeComposio() {
 		}
 		if (path === "/tools/execute/GITHUB_WHO_AM_I" && method === "POST") {
 			const account = accounts.get(String(body.connected_account_id));
-			if (account?.owner !== body.user_id || !account?.who) return refuse(404, "Tool_NotFound");
+			if (account?.owner !== body.user_id || !account?.who) {
+				return refuse(404, "Tool_ToolNotFound");
+			}
 			const data = {
 				display_name: account.who,
 				data: { id: account.providerId, login: account.who },
 			};
 			return json(200, { data, error: null, successful: true });
 		}
+		if (/^\/tools\/execute\/[A-Z_]+_WHO_AM_I$/.test(path)) return refuse(404, "Tool_ToolNotFound");
 		if (
 			path === "/tools/execute/GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER" &&
 			method === "POST"

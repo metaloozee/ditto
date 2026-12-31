@@ -4,6 +4,7 @@ import * as z from "zod/mini";
 import type {
 	AppConnectRefusal,
 	CredentialsRpc,
+	NameRefusal,
 	PrivateCodeStartRefusal,
 } from "../credentials-rpc.ts";
 import { answeredViaSchema } from "../workspace-rpc.ts";
@@ -19,9 +20,11 @@ const RECONNECT_CONNECTION = /^\/connections\/([a-z0-9-]{1,64})\/reconnect$/;
 const UNREVOKED = /^\/unrevoked\/([a-z0-9-]{1,64})$/;
 const seenSchema = z.object({ why: whyUnrevokedSchema });
 const CONNECTION = /^\/connections\/([a-z0-9-]{1,64})$/;
+const NAMED_CONNECTION = /^\/connections\/([a-z0-9-]{1,64})\/name$/;
+const nameSchema = z.object({ name: z.string().check(z.trim(), z.maxLength(255)) });
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
+const REFUSED: Record<AppConnectRefusal | NameRefusal, { status: number; error: string }> = {
 	off: { status: 403, error: "Apps aren’t set up here." },
 	unavailable: { status: 502, error: "Composio isn’t responding. Try again in a moment." },
 	"not-asked": {
@@ -29,6 +32,10 @@ const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
 		error: "This request was already answered, or the bot doesn’t have the app anymore.",
 	},
 	"not-connected": { status: 404, error: "This account isn’t connected anymore." },
+	"name-taken": {
+		status: 409,
+		error: "That name didn’t save. Another account may already use it, so try a different one.",
+	},
 	"not-offered": { status: 404, error: "This app can’t be connected here." },
 };
 
@@ -46,7 +53,7 @@ const fresh = (data: unknown) => Response.json(data, { headers: { "cache-control
 const goTo = (path: string) =>
 	new Response(null, { status: 303, headers: { location: path, "cache-control": "no-store" } });
 
-function backToWhereItBegan({ app, outcome, askedBy }: ConnectReturn): Response {
+function backToWhereItBegan({ app, outcome, connection, askedBy }: ConnectReturn): Response {
 	if (askedBy) {
 		const { bot, via, workThread } = askedBy;
 		const isAskedInThread = workThread !== undefined && via === "conversation";
@@ -58,7 +65,12 @@ function backToWhereItBegan({ app, outcome, askedBy }: ConnectReturn): Response 
 		});
 		return goTo(`/?${search}`);
 	}
-	const search = new URLSearchParams({ view: "apps", ...(app && { app }), outcome });
+	const search = new URLSearchParams({
+		view: "apps",
+		...(app && { app }),
+		outcome,
+		...(connection && { connection }),
+	});
 	return goTo(`/?${search}`);
 }
 
@@ -172,6 +184,20 @@ async function route(
 		const started: Awaited<ReturnType<CredentialsRpc["reconnectAppFromSettings"]>> =
 			await credentials.reconnectAppFromSettings(sessionId, lost, workspaceId);
 		return leaving(started);
+	}
+	const named = NAMED_CONNECTION.exec(rest)?.[1];
+	if (named && method === "PUT") {
+		const sent = nameSchema.safeParse(await body.json().catch(() => null)).data;
+		if (!sent) {
+			return Response.json({ error: "Use a name of at most 255 characters." }, { status: 400 });
+		}
+		const answer: Awaited<ReturnType<CredentialsRpc["nameApp"]>> = await credentials.nameApp(
+			named,
+			sent.name,
+		);
+		if ("named" in answer) return new Response(null, { status: 204 });
+		const { status, error } = REFUSED[answer.refused];
+		return Response.json({ error }, { status });
 	}
 	const connection = CONNECTION.exec(rest)?.[1];
 	if (connection && method === "DELETE") return disconnect(accountId, connection);

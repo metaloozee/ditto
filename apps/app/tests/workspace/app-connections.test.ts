@@ -77,7 +77,7 @@ describe("connecting an app", () => {
 		}
 	});
 
-	it("asks GitHub for repositories only and tells two accounts apart", async () => {
+	it("tells two accounts apart, and never adds a setup to Composio", async () => {
 		const { context } = await owner();
 		expect(outcome(await connect(context, { who: "octo-work" }))).toBe("connected");
 		expect(outcome(await connect(context, { label: "octo-home" }))).toBe("connected");
@@ -88,11 +88,7 @@ describe("connecting an app", () => {
 		const setups = ((await (await composio("requests")).json()) as ComposioRequest[]).filter(
 			({ method, path }) => method === "POST" && path === "/auth_configs",
 		);
-		expect(setups).toHaveLength(1);
-		expect(setups[0]?.body).toMatchObject({
-			toolkit: { slug: "github" },
-			auth_config: { credentials: { scopes: "repo" } },
-		});
+		expect(setups).toEqual([]);
 
 		const page = await context.newPage();
 		await open(page, "/?view=apps");
@@ -246,46 +242,36 @@ describe("a return that doesn't connect", () => {
 });
 
 describe("what can be connected", () => {
-	it("offers Gmail only with the operator's own Google app", async () => {
+	it("offers only the apps set up in Composio", async () => {
 		const { context } = await owner();
+		await plan({ setups: { gmail: [] } });
 		const page = await context.newPage();
 		await open(page, "/?view=apps");
-		await expect.poll(() => appRow(page, "Key Only").count()).toBe(0);
-		await appRow(page, "Gmail").getByText("Not set up").waitFor();
-		await appRow(page, "Gmail").click();
-		await page.getByRole("dialog", { name: "Gmail isn’t set up here" }).waitFor();
+		await appRow(page, "Stripe").waitFor();
+		for (const missing of ["Gmail", "Google Calendar", "Key Only"]) {
+			expect(await appRow(page, missing).count()).toBe(0);
+		}
 		const refused = await context.request.post("/api/apps/gmail/connect");
 		expect(refused.status()).toBe(404);
 
-		await plan({ ownGmailApp: true });
-		await startConnecting(context, "gmail");
+		await plan({});
 		await open(page, "/?view=apps");
 		await appRow(page, "Gmail").click();
 		await page.getByRole("button", { name: "Continue to Gmail" }).waitFor();
-		await page.getByText(/Composio didn’t say which permissions this asks for/).waitFor();
 	});
 
-	it("offers Gmail only when that Google app asks to read and send, and no more", async () => {
+	it("names an account for its owner only, and says when the name is taken", async () => {
 		const { context } = await owner();
-		const google = "https://www.googleapis.com/auth";
-		const asked = [`${google}/gmail.readonly`, `${google}/gmail.send`, `${google}/userinfo.email`];
-		const wider = [...asked, "https://mail.google.com/"].join(",");
-		await plan({ ownGmailApp: true, ownGmailScopes: wider });
-		const page = await context.newPage();
-		await open(page, "/?view=apps");
-		await appRow(page, "Gmail").click();
-		const sheet = page.getByRole("dialog", { name: "Gmail isn’t set up here" });
-		await sheet.getByText(/asks for more than reading and sending email/).waitFor();
-		const refused = await context.request.post("/api/apps/gmail/connect");
-		expect(refused.status()).toBe(404);
-
-		await plan({ ownGmailApp: true, ownGmailScopes: asked.join(" ") });
-		await startConnecting(context, "gmail");
-		await open(page, "/?view=apps");
-		await appRow(page, "Gmail").click();
-		const notice = page.getByRole("dialog", { name: "Connect Gmail" });
-		await notice.waitFor();
-		expect(await notice.getByText(/didn’t say which permissions/).count()).toBe(0);
+		const shop = await connected(context, {}, "stripe");
+		const other = await connected(context, {}, "stripe");
+		const name = async (as: BrowserContext, id: string, data: unknown) =>
+			(await as.request.put(`/api/apps/connections/${id}/name`, { data })).status();
+		expect(await name(context, shop, { name: "  Shop " })).toBe(204);
+		expect((await connections(context)).map(({ who }) => who)).toEqual(["Shop", undefined]);
+		expect(await name(context, other, { name: "Shop" })).toBe(409);
+		expect(await name(context, other, { name: "x".repeat(256) })).toBe(400);
+		const stranger = await owner();
+		expect(await name(stranger.context, shop, { name: "Theirs" })).toBe(404);
 	});
 
 	it("offers another try when Composio is down, and keeps connected apps", async () => {

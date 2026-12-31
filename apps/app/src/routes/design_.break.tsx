@@ -190,6 +190,7 @@ const connection = (text: string, id = "one"): AppConnection => ({
 	id,
 	app: { ...GITHUB, name: text },
 	who: text,
+	connectedAt: "2026-12-02T12:00:00Z",
 	expired: id === "one-1",
 	bots: [text],
 	rules: [{ id: "rule", action: text, effect: "ask" }],

@@ -82,12 +82,14 @@ export interface AppConnection {
 	id: string;
 	app: App;
 	who?: string;
+	isNamedByOwner?: boolean;
 	expired?: boolean;
+	connectedAt: string;
 	bots: readonly string[];
 	rules: readonly AppRule[];
 }
 
-export type ConnectedApp = Pick<AppConnection, "id" | "app" | "who" | "expired">;
+export type ConnectedApp = Omit<AppConnection, "bots" | "rules">;
 
 export type OfferedApps =
 	| { state: "ready"; apps: readonly App[] }
@@ -111,6 +113,7 @@ export const CONNECT_OUTCOMES = ["connected", ...CONNECT_PROBLEMS] as const;
 export interface ConnectReturn {
 	app?: string;
 	outcome: (typeof CONNECT_OUTCOMES)[number];
+	connection?: string;
 	askedBy?: { bot: string; via: AnsweredVia; workThread?: string };
 }
 

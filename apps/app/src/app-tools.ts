@@ -226,7 +226,7 @@ const chosenAre = (repositories: readonly string[]) =>
 
 const UNKNOWN: Record<Extract<MissingApp, { unknown: unknown }>["unknown"], string> = {
 	"not-offered":
-		"Ditto offers no app by that name. Check the name, and otherwise tell the owner that Ditto can't connect to it.",
+		"Ditto offers no app by that name. Check the name, and otherwise tell the owner that it isn't set up on this Ditto.",
 	unavailable:
 		"The list of apps couldn't be read. Tell the owner which app this needs, and that they can look for it on the Apps page, in the sidebar.",
 	off: "Apps aren't set up on this Ditto, so none can be connected. Tell the owner.",
@@ -237,7 +237,7 @@ function whereToGet(found: MissingApp, canHandOn: boolean): string {
 	if ("switchedOn" in found) {
 		return `${found.switchedOn.name} is switched on for you. If you have no tool for it in this reply, ask the owner to ask again.`;
 	}
-	const { missing, accounts, holders, setup } = found;
+	const { missing, accounts, holders } = found;
 	const { name } = missing;
 	const have = `${holders.join(", ")} ${holders.length === 1 ? "has" : "have"} it`;
 	if (holders.length && canHandOn) {
@@ -245,9 +245,7 @@ function whereToGet(found: MissingApp, canHandOn: boolean): string {
 	}
 	const where = accounts
 		? `${name} isn't switched on for you. The owner can switch it on in your settings, under Apps.${holders.length ? ` Or they can ask Ditto, since ${have}.` : ""}`
-		: setup
-			? `The owner hasn't connected ${name}, and can't yet: ${setup}`
-			: `The owner hasn't connected ${name}. They can connect it on the Apps page, in the sidebar, then switch it on in your settings, under Apps.`;
+		: `The owner hasn't connected ${name}. They can connect it on the Apps page, in the sidebar, then switch it on in your settings, under Apps.`;
 	return `${where} Tell them so, naming the app; in a task, say it in your result. Don't guess what the app holds or look for another way in.`;
 }
 

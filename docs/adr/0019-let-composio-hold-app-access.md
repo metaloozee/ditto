@@ -6,7 +6,19 @@ status: accepted
 
 Owners want bots to use the apps they already have. Building a connector for each app means running an OAuth app, storing and refreshing tokens, and following every provider's API. Ditto uses [Composio](https://docs.composio.dev) for all of that. Composio supplies the list of apps, the sign-in page, token storage and refresh, and the calls to the provider.
 
-Ditto decides who may use what. Each account's Credentials object owns its app connections and is the only code that calls Composio, over its REST API with the operator's project key. It keeps the app, Composio's ID for the connected account, and the account name the provider reported. It never receives a provider token. The owner's Composio user ID is their Ditto account ID, never an email address or a name.
+Ditto decides who may use what. Each account's Credentials object owns its app connections and is the only code that calls Composio, over its REST API with the operator's project key. It keeps the app, Composio's ID for the connected account, the account name the provider reported, and the name the owner gave it. It never receives a provider token. The owner's Composio user ID is their Ditto account ID, never an email address or a name.
+
+## Which apps, and how they sign in
+
+Composio is the only place where apps are set up. Ditto offers an app when the Composio project has an enabled sign-in setup for it, and otherwise leaves it out. The setup decides the OAuth client and the scopes. Ditto never creates one, and has no sign-in rules or scope lists for single apps. If an app has both the operator's own setup and one Composio manages, the operator's wins. The cost is that a scope set too wide in Composio is asked for as it is. For Gmail, `isWithheld` still limits bots to reading and sending.
+
+A connection keeps the setup it was made with, so adding another setup doesn't change it. Deleting or disabling its setup in Composio can end it.
+
+## Naming an account
+
+Ditto takes an account's name only from Composio: first the display name on the connected account, then Composio's own `<APP>_WHO_AM_I` tool, then the alias. Most apps have no such tool, so a 404 from it means the app has no identity to give, not that something failed. The owner can type the alias in Ditto, which saves it to Composio before keeping it. An alias says what the owner calls the account, not whose it is, so it never counts as proof that two accounts are the same, and never decides whether access is revoked. A new sign-in makes a new account at Composio, which starts without an alias.
+
+Composio also lists an endpoint per app that returns the signed-in user. Ditto doesn't call it: every app answers in its own shape, some with something else entirely, so each would need its own parser.
 
 ## Connecting
 
@@ -22,7 +34,7 @@ A provider can treat two connections of the same person as one grant, so revokin
 
 ## Reconnecting
 
-When a provider stops accepting an account's access, the owner signs in again through a new link, which makes a new account at Composio. Bot access and repositories carry over only when it is the same person at the provider. Where the provider gives a lasting ID, the IDs must match. An ID on one side only is a difference. Where neither account has an ID, the account names must match, and an account without a readable name counts as different. A name can change hands, so this is weaker, but some apps report nothing else. An account that is already connected, by its lasting ID, isn’t connected twice: the existing connection stays, and the new account is deleted without being revoked. A different account starts off for every bot, because the owner chose who may use the old one, not the new one. The replaced account of the same person is deleted without being revoked, since revoking it could end the new access.
+When a provider stops accepting an account's access, the owner signs in again through a new link, which makes a new account at Composio. Bot access and repositories carry over only when it is the same person at the provider. Where the provider gives a lasting ID, the IDs must match. An ID on one side only is a difference. Where neither account has an ID, the account names must match, and an account without a readable name counts as different. A name can change hands, so this is weaker, but some apps report nothing else. The owner's own name for an account is never compared. An account that is already connected, by its lasting ID, isn’t connected twice: the existing connection stays, and the new account is deleted without being revoked. A different account starts off for every bot, because the owner chose who may use the old one, not the new one. The replaced account of the same person is deleted without being revoked, since revoking it could end the new access.
 
 ## Private results and the computer
 
@@ -33,5 +45,5 @@ This replaces one rule of [ADR-0016](0016-keep-accounts-outside-the-shared-compu
 - Composio can use every connected account, and a breach there exposes them. It was [breached in May 2026](https://composio.dev/content/how-composio-rebuilt-credential-security-after-may-2026). It doesn't give tokens back, so leaving it means every owner connects again.
 - Composio may keep copies of what bots read, also after a connection is deleted. The owner is told before connecting. Turning that off needs a paid plan and the operator's own OAuth apps.
 - A bot can hold private data and a shell in one turn. Review can be wrong, and allowing every site removes the first barrier.
-- Composio's own Google app asks for the full mailbox, so Ditto offers Gmail only with an OAuth app the operator set up in Composio. The same goes for Google Super, which also reaches mail.
-- GitHub's `repo` permission covers every repository the owner can access. The owner is told before connecting.
+- Composio's own Google app asks for the full mailbox, and Google may block it. The operator should give each Google app a setup with their own OAuth client, because Ditto offers whatever is set up. One client can serve them all.
+- GitHub's `repo` permission, which the GitHub setup needs for private repositories, covers every repository the owner can access. The owner is told before connecting.

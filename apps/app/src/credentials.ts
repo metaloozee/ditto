@@ -9,6 +9,7 @@ import type {
 	AppRepositories,
 	AppRepository,
 	AppReturn,
+	NameRefusal,
 	CredentialsRpc,
 	Fault,
 	Grant,
@@ -493,6 +494,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async connectedApps(): Promise<ConnectedApp[]> {
 		return this.#apps.connected();
+	}
+
+	nameApp(connection: string, alias: string): Promise<{ named: true } | { refused: NameRefusal }> {
+		return this.#apps.name(connection, alias);
 	}
 
 	async unrevokedApps(): Promise<UnrevokedApp[]> {

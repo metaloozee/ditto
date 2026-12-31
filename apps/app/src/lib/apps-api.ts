@@ -33,7 +33,9 @@ const connectedSchema: z.ZodMiniType<ConnectedApp[]> = z.array(
 		id: z.string(),
 		app: appSchema,
 		who: z.optional(z.string()),
+		isNamedByOwner: z.optional(z.boolean()),
 		expired: z.optional(z.boolean()),
+		connectedAt: z.string(),
 	}),
 );
 
@@ -108,6 +110,9 @@ async function put(path: string, body: unknown): Promise<string | undefined> {
 	}).catch(() => null);
 	return refusal(response);
 }
+
+export const nameApp = (connection: string, name: string) =>
+	put(`/api/apps/connections/${connection}/name`, { name });
 
 export const switchApp = (workspaceId: string, connection: string, bot: string, on: boolean) =>
 	put(`${accessPath(workspaceId)}/${connection}/${bot}`, { on });
