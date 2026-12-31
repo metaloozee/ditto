@@ -49,7 +49,13 @@ import {
 import { timeIn } from "./lib/schedule-times.ts";
 import { plainText } from "./plain-text.ts";
 import type { ToolOutcome } from "./tool-answer.ts";
-import { COMMAND_SECONDS, SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
+import {
+	COMMAND_SECONDS,
+	SCREEN_KEYS,
+	SCREEN_LIMITS,
+	SCREEN_SIZE,
+	STOPPED_THREADS_LISTED,
+} from "./workspace-rpc.ts";
 
 export type ProviderId = "connection" | "opencode" | "cloudflare-workers-ai";
 
@@ -384,15 +390,32 @@ const LEFT_OUT_ENTRY = "ditto.untrusted-left-out";
 interface TurnStart {
 	turn: string;
 	hasRead: boolean;
+	toldStopped: string[];
+	toldThreads: string[];
 	at: EntryId;
+}
+
+interface StoppedWork {
+	id: string;
+	work: string;
 }
 
 async function turnStarts(pages: EntryPages, oldest: EntryId): Promise<TurnStart[]> {
 	const newestFirst: TurnStart[] = [];
 	for await (const { id, kind, data } of scan(pages, { order: "descending" })) {
-		const { turn, hasRead } = (data ?? {}) as { turn?: unknown; hasRead?: unknown };
+		const {
+			turn,
+			hasRead,
+			toldStopped = [],
+			toldThreads = [],
+		} = (data ?? {}) as {
+			turn?: unknown;
+			hasRead?: unknown;
+			toldStopped?: string[];
+			toldThreads?: string[];
+		};
 		if (kind !== TURN_ENTRY || typeof turn !== "string") continue;
-		newestFirst.push({ turn, hasRead: hasRead === true, at: id });
+		newestFirst.push({ turn, hasRead: hasRead === true, toldStopped, toldThreads, at: id });
 		if (id < oldest) break;
 	}
 	return newestFirst;
@@ -407,7 +430,10 @@ function changingTurns(
 ): { leftOut: ContextEdit[]; putBack: ContextEdit[] } {
 	const startOf = ({ id }: EntryRecord) => starts.find(({ at }) => at < id);
 	const of = (owner: string) =>
-		entries.filter((entry) => !CompactionEntry.is(entry) && startOf(entry)?.turn === owner);
+		entries.filter(
+			(entry) =>
+				!CompactionEntry.is(entry) && entry.kind !== TURN_ENTRY && startOf(entry)?.turn === owner,
+		);
 	const before = starts[0]?.turn;
 	if (before === turn) return { leftOut: [], putBack: [] };
 	const lastRun = lastIndex(entries, (entry) => UserEntry.is(entry));
@@ -707,6 +733,8 @@ export class Conversation {
 	readonly #untrusted: (message: Message) => boolean;
 	readonly #recall: (turnId: string) => Promise<string | undefined>;
 	readonly #repeatedRecalled: (turnId: string) => Promise<boolean>;
+	readonly #stoppedWork: (turnId: string) => Promise<string | undefined>;
+	readonly #stoppedThreads: () => StoppedWork[];
 	#mustAnswer = false;
 
 	constructor(
@@ -721,6 +749,8 @@ export class Conversation {
 			untrusted = () => false,
 			recall = async () => undefined,
 			repeatedRecalled = async () => false,
+			stoppedWork = async () => undefined,
+			stoppedThreads = () => [],
 		}: {
 			tools?: ToolRegistration[];
 			instructions: () => string;
@@ -731,6 +761,8 @@ export class Conversation {
 			untrusted?: (message: Message) => boolean;
 			recall?: (turnId: string) => Promise<string | undefined>;
 			repeatedRecalled?: (turnId: string) => Promise<boolean>;
+			stoppedWork?: (turnId: string) => Promise<string | undefined>;
+			stoppedThreads?: () => StoppedWork[];
 		},
 	) {
 		this.#turnTools = turnTools;
@@ -738,6 +770,8 @@ export class Conversation {
 		this.#untrusted = untrusted;
 		this.#recall = recall;
 		this.#repeatedRecalled = repeatedRecalled;
+		this.#stoppedWork = stoppedWork;
+		this.#stoppedThreads = stoppedThreads;
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
 			name: "open_page",
@@ -1148,12 +1182,36 @@ export class Conversation {
 			this.#untrusted,
 			before !== undefined && (await this.#repeatedRecalled(before)),
 		);
+		const stopped = await this.#stoppedUntold(starts, turn);
+		const heard = starts[0]?.toldThreads ?? [];
+		const threads = this.#stoppedThreads().filter(({ id }) => !heard.includes(id));
+		const toldThreads = [...heard, ...threads.map(({ id }) => id)].slice(-STOPPED_THREADS_LISTED);
+		const untold = [...stopped, ...threads];
 		if (left.length) await this.#edit(LEFT_OUT_ENTRY, left);
 		await this.#write({
 			kind: TURN_ENTRY,
-			data: { turn, hasRead },
+			data: {
+				turn,
+				hasRead,
+				...(stopped.length && { toldStopped: stopped.map(({ id }) => id) }),
+				...(toldThreads.length && { toldThreads }),
+			},
+			...(untold.length && { model: [stoppedNote(untold.map(({ work }) => work))] }),
 			...(putBack.length && { edits: putBack }),
 		});
+	}
+
+	async #stoppedUntold(starts: readonly TurnStart[], opening: string): Promise<StoppedWork[]> {
+		const told = new Set(starts.flatMap(({ toldStopped }) => toldStopped));
+		const untold = new Set(
+			starts.flatMap(({ turn }) => (turn === opening || told.has(turn) ? [] : [turn])),
+		);
+		const stopped: StoppedWork[] = [];
+		for (const id of [...untold].reverse()) {
+			const work = await this.#stoppedWork(id);
+			if (work !== undefined) stopped.push({ id, work });
+		}
+		return stopped;
 	}
 
 	#edit(kind: string, edits: ContextEdit[]): Promise<void> {
@@ -1300,6 +1358,15 @@ export class Conversation {
 		return count;
 	}
 }
+
+const stoppedNote = (works: readonly string[]): Message => ({
+	role: "user",
+	content: works
+		.map((work) => `This work was stopped before it was done: ${work}`)
+		.concat("Don't do it, carry on with it or start it again unless you are asked for it anew.")
+		.join("\n\n"),
+	timestamp: Date.now(),
+});
 
 const answerNow = (): Message => ({ role: "user", content: ANSWER_NOW, timestamp: Date.now() });
 

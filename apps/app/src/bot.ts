@@ -177,6 +177,7 @@ import type {
 	SentAction,
 	ShellAction,
 	ShellJob,
+	StoppedThread,
 	TaskView,
 	WorkThreadView,
 	Team,
@@ -808,6 +809,24 @@ function taskOf(turn: Turn): string {
 		: `the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""`;
 }
 
+const STOPPED_QUOTED = 200;
+
+const inTheirWords = (words: string) =>
+	`\n"""\n${words.length > STOPPED_QUOTED ? `${words.slice(0, STOPPED_QUOTED)}…` : words}\n"""`;
+
+const stoppedThread = ({ id, ownerWrote }: StoppedThread) =>
+	`the work thread ${id}, which sends no report. You started it when the owner wrote:${inTheirWords(ownerWrote)}`;
+
+function stoppedWork({ message, startedAt, assignment, result, thread, schedule }: Turn): string {
+	if (schedule) {
+		return `the work the owner scheduled for ${timeIn(schedule.zone, schedule.due)}, when they wrote:${inTheirWords(schedule.asked)}`;
+	}
+	if (result) return `the turn where you read ${result.from.name}'s result at ${startedAt}.`;
+	if (assignment) return `the task ${assignment.from.name} assigned you at ${startedAt}.`;
+	if (thread) return `your answer in the group thread at ${startedAt}.`;
+	return `what the owner asked at ${startedAt}, when they wrote:${inTheirWords(message)}`;
+}
+
 const carryingOn = (turn: Turn, note: string) =>
 	checksResult(turn) ? `${openingPrompt(turn)}\n\n${note}` : note;
 
@@ -1063,6 +1082,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			recall: (turnId) => this.#recall(turnId),
 			repeatedRecalled: async (turnId) =>
 				(await this.ctx.storage.get<Turn>(`turn:${turnId}`))?.repeatsRecalled === true,
+			stoppedWork: async (turnId) => {
+				const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+				return turn?.status === "stopped" ? stoppedWork(turn) : undefined;
+			},
+			stoppedThreads: () =>
+				(this.#team?.stoppedThreads ?? []).map((thread) => ({
+					id: thread.id,
+					work: stoppedThread(thread),
+				})),
 		},
 	);
 	readonly #recalled = new Map<string, Turn>();

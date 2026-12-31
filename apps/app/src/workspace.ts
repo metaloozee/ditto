@@ -89,7 +89,14 @@ import {
 import { MAX_SCHEDULES } from "./schedules.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";
-import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
+import {
+	type Delivery,
+	type Draft,
+	isFinal,
+	STOPPED_BY_OWNER,
+	Tasks,
+	type Watched,
+} from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
 import { type WorkThreadFolder, WorkThreads } from "./work-threads.ts";
@@ -1036,7 +1043,6 @@ const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]+)$/;
 const declineSchema = z.object({ answer: z.literal("not-now"), via: answeredViaSchema });
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
 const WORK_THREAD_STOP = /^\/work-threads\/(task-[a-f0-9-]+)\/stop$/;
-const STOPPED_BY_OWNER = "owner";
 const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 type Parsers<Read extends Record<RuledKind, unknown>> = {
@@ -2248,7 +2254,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!chiefOfStaff || !self) return null;
 		const specialists = kv.get<Member[]>("specialists") ?? [];
 		const deleted = await this.deletedBots();
-		return { self, chiefOfStaff, specialists, deleted, tasks: this.#tasks.openFrom(bot) };
+		return {
+			self,
+			chiefOfStaff,
+			specialists,
+			deleted,
+			tasks: this.#tasks.openFrom(bot),
+			stoppedThreads: this.#tasks.threadsStoppedUnheard(bot),
+		};
 	}
 
 	async createBot(

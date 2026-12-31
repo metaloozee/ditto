@@ -960,6 +960,14 @@ export interface Team {
 	specialists: Member[];
 	deleted: Member[];
 	tasks: DelegatedTask[];
+	stoppedThreads: StoppedThread[];
+}
+
+export const STOPPED_THREADS_LISTED = 20;
+
+export interface StoppedThread {
+	id: string;
+	ownerWrote: string;
 }
 
 export interface OpenFaults {

@@ -22,6 +22,14 @@ export function fileKey(workspaceId: string, kind: FileKind, name: string): stri
 export const publishedLink = (workspaceId: string, name: string) =>
 	`/api/workspaces/${workspaceId}/files/published/${name.split("/").map(encodeURIComponent).join("/")}`;
 
+const PUBLISHED = /^\/api\/workspaces\/([^/]+)\/files\/(published\/[^?#]+)$/;
+
+export function publishedNameIn(link: string): string | null {
+	const [, workspaceId, path] = PUBLISHED.exec(link) ?? [];
+	const key = workspaceId && path && requestedFileKey(workspaceId, path);
+	return key ? key.slice(key.lastIndexOf("/") + 1) : null;
+}
+
 export function requestedFileKey(workspaceId: string, encodedPath: string): string | null {
 	const [kind, ...encoded] = encodedPath.split("/");
 	if (!isFileKind(kind)) return null;

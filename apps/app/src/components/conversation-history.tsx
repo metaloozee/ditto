@@ -2,6 +2,7 @@ import { useMessageScrollerScrollable } from "@shadcn/react/message-scroller";
 import { LinearDots } from "loading-dev";
 import * as React from "react";
 
+import { LinkedText } from "#/components/linked-text.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
@@ -232,7 +233,9 @@ export function ExchangeItem({
 				)}
 				{exchange.replies.map((text, index) => (
 					<ConversationBubble key={`${index} ${text}`}>
-						<ConversationContent className="whitespace-pre-line">{text}</ConversationContent>
+						<ConversationContent className="whitespace-pre-line">
+							<LinkedText>{text}</LinkedText>
+						</ConversationContent>
 					</ConversationBubble>
 				))}
 				{children}

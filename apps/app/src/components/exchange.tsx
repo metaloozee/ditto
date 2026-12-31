@@ -12,6 +12,7 @@ import { MissingApp } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ReplyConnection, type ReplyLink, sentAt } from "#/components/conversation-history.tsx";
 import { IncludedInterruption, includedStop } from "#/components/included-models.tsx";
+import { LinkedText } from "#/components/linked-text.tsx";
 import { MemoryReceipt, ProfileCaption } from "#/components/memory-share.tsx";
 import { InterruptionCard, SteeredBubble } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
@@ -212,7 +213,7 @@ export function ExchangeAfter({
 					{piece.text && (
 						<ConversationBubble>
 							<ConversationContent className="whitespace-pre-line">
-								{piece.text}
+								<LinkedText>{piece.text}</LinkedText>
 							</ConversationContent>
 						</ConversationBubble>
 					)}
