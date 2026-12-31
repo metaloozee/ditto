@@ -176,12 +176,11 @@ type HomeSearch = {
 	askedBy?: string;
 	via?: AnsweredVia;
 	privateCode?: CodeReturn;
-} & Partial<Pick<ConnectReturn, "app" | "outcome">>;
+} & Partial<Pick<ConnectReturn, "app" | "outcome" | "connection">>;
 
 function appReturn(search: Record<string, unknown>): Partial<HomeSearch> {
-	const { app, outcome } = connectReturn(search);
 	const privateCode = CODE_RETURNS.find((each) => each === search.privateCode);
-	return { ...(app && { app }), ...(outcome && { outcome }), ...(privateCode && { privateCode }) };
+	return { ...connectReturn(search), ...(privateCode && { privateCode }) };
 }
 
 function askedReturn({ askedBy, ...search }: Record<string, unknown>): Partial<HomeSearch> {
@@ -195,9 +194,18 @@ function threadIn({ view, workThread }: Record<string, unknown>): Partial<HomeSe
 	return id ? { workThread: id } : {};
 }
 
-function connectReturn({ app, outcome }: Record<string, unknown>): Partial<ConnectReturn> {
+function connectReturn({
+	app,
+	outcome,
+	connection,
+}: Record<string, unknown>): Pick<HomeSearch, "app" | "outcome" | "connection"> {
 	const ended = CONNECT_OUTCOMES.find((each) => each === outcome);
-	return ended ? { outcome: ended, ...(typeof app === "string" && { app }) } : {};
+	if (!ended) return {};
+	return {
+		outcome: ended,
+		...(typeof app === "string" && { app }),
+		...(typeof connection === "string" && { connection }),
+	};
 }
 
 export const Route = createFileRoute("/_account/")({
@@ -342,7 +350,8 @@ function Home() {
 		sidebarPinned,
 	} = Route.useLoaderData();
 	const search = Route.useSearch();
-	const { panel, view: page, app: returnedApp, outcome, privateCode, askedBy, via } = search;
+	const { panel, view: page, outcome, privateCode, askedBy, via } = search;
+	const { app: returnedApp, connection: returnedConnection } = search;
 	const [cameBackTo] = useState(via);
 	const navigate = useNavigate();
 	const signOut = useSignOut();
@@ -1696,8 +1705,8 @@ function Home() {
 				page === "apps" ? (
 					<LiveApps
 						workspaceId={workspaceId}
-						bots={everyone}
-						returned={outcome && { app: returnedApp, outcome }}
+						team={everyone}
+						returned={outcome && { app: returnedApp, outcome, connection: returnedConnection }}
 						returnedCode={privateCode}
 						onReturnShown={() =>
 							void navigate({ to: "/", search: { view: "apps" }, replace: true })

@@ -19,6 +19,7 @@ import {
 import { usePolling } from "#/hooks/use-polling.ts";
 import type {
 	AppApproval,
+	AppConnection,
 	AppUse,
 	ReconnectRequestState,
 	UncertainAppChange,
@@ -26,6 +27,7 @@ import type {
 } from "#/lib/apps.ts";
 import { CONNECT_PROBLEMS } from "#/lib/apps.ts";
 
+import { usePreviewApps } from "./-apps-preview.ts";
 import {
 	appNamed,
 	APPS,
@@ -46,18 +48,14 @@ import {
 	UNCERTAIN,
 	UNREAD_REPOSITORIES,
 	USES,
-	UNCONFIRMED_GMAIL,
-	WITHOUT_GMAIL,
 	WRITER_APPS,
 } from "./-apps-sample.ts";
 import { BotAppsPreview, PREVIEW_ACCESS } from "./-bot-apps-preview.tsx";
-import { botAt, FULL_TEAM, Home, Messages, Said, StateNav, useHome } from "./-sample.tsx";
+import { botAt, DITTO, FULL_TEAM, Home, Messages, Said, StateNav, useHome } from "./-sample.tsx";
 
 const PAGE_STATES = [
 	"browse",
 	"first",
-	"no-gmail",
-	"unconfirmed",
 	"loading",
 	"unavailable",
 	"off",
@@ -68,6 +66,8 @@ const PAGE_STATES = [
 	"spent",
 	"not-asked",
 	"already-connected",
+	"connected",
+	"connected-github",
 	"disconnecting",
 	"unrevoked",
 	"unrevoked-shared",
@@ -241,44 +241,57 @@ const appsIn = (state: State) =>
 							? SUPPORT_APPS
 							: RESEARCHER_APPS;
 
+const TEAM = [DITTO, ...FULL_TEAM];
+
+const JUST_CONNECTED: Partial<Record<PageState, AppConnection>> = {
+	connected: {
+		id: "linear",
+		app: appNamed("linear"),
+		connectedAt: new Date().toISOString(),
+		bots: [],
+		rules: [],
+	},
+	"connected-github": {
+		id: "github-ada",
+		app: GITHUB,
+		who: "ada-lovelace",
+		connectedAt: new Date().toISOString(),
+		bots: [],
+		rules: [],
+	},
+};
+
 function PagePreview({ state }: { state: PageState }) {
+	const fresh = JUST_CONNECTED[state];
 	const problem = problemIn(state);
 	const bare =
 		state === "first" ||
-		state === "unconfirmed" ||
 		state === "off" ||
 		(problem !== undefined && problem !== "already-connected");
 	const [unrevoked, setUnrevoked] = useState(state === "unrevoked-notice" ? UNREVOKED : []);
-	const [connections, setConnections] = useState(bare ? [] : CONNECTIONS);
+	const { connections, setConnections, change, handlers } = usePreviewApps(
+		bare ? [] : fresh ? [...CONNECTIONS.filter(({ id }) => id !== fresh.id), fresh] : CONNECTIONS,
+		TEAM,
+	);
 	const [catalogue, setCatalogue] = useState<ComponentProps<typeof AppsPage>["catalogue"]>(
 		state === "loading" || state === "unavailable" || state === "off"
 			? { state }
 			: state === "off-connected"
 				? { state: "off" }
-				: {
-						state: "ready",
-						apps:
-							state === "no-gmail"
-								? WITHOUT_GMAIL
-								: state === "unconfirmed"
-									? UNCONFIRMED_GMAIL
-									: APPS,
-					},
+				: { state: "ready", apps: APPS },
 	);
 	return (
 		<AppsPage
 			catalogue={catalogue}
-			connections={
-				state === "no-gmail" ? connections.filter(({ app }) => app !== GMAIL) : connections
-			}
+			connections={connections}
 			unrevoked={unrevoked}
-			opened={problem ? GITHUB : undefined}
+			opened={problem ? GITHUB : fresh?.app}
 			problem={problem}
+			justConnected={fresh?.id}
+			{...handlers}
 			onConnect={async () => "This preview doesn’t leave for a real app."}
 			onReconnect={async (id) => {
-				setConnections((was) =>
-					was.map((each) => (each.id === id ? { ...each, expired: false } : each)),
-				);
+				change(id, (was) => ({ ...was, expired: false }));
 				return undefined;
 			}}
 			onDisconnect={async (id) => {
@@ -290,14 +303,6 @@ function PagePreview({ state }: { state: PageState }) {
 			}}
 			onSeenUnrevoked={async (id) => {
 				setUnrevoked((was) => was.filter((each) => each.id !== id));
-				return undefined;
-			}}
-			onRemoveRule={async (id, rule) => {
-				setConnections((was) =>
-					was.map((each) =>
-						each.id === id ? { ...each, rules: each.rules.filter((one) => one.id !== rule) } : each,
-					),
-				);
 				return undefined;
 			}}
 			onReload={() => setCatalogue({ state: "ready", apps: APPS })}

@@ -86,20 +86,6 @@ export function appNamed(id: string): App {
 export const GITHUB = appNamed("github");
 export const GMAIL = appNamed("gmail");
 
-export const WITHOUT_GMAIL = APPS.map((each) =>
-	each.id === "gmail"
-		? {
-				...each,
-				missingSetup:
-					"Gmail needs a Google app of its own, and whoever runs this Ditto hasn’t added one.",
-			}
-		: each,
-);
-
-export const UNCONFIRMED_GMAIL = APPS.map((each) =>
-	each.id === "gmail" ? { ...each, hasUnconfirmedAccess: true } : each,
-);
-
 export const CONNECTIONS: readonly AppConnection[] = [
 	{
 		id: "github-ada",

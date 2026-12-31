@@ -186,7 +186,7 @@ describe("adding private code to GitHub under Apps (#196)", () => {
 		await open(page, "/?view=apps&app=github&privateCode=added");
 		await sheet.getByText("2 private repositories").waitFor();
 		await sheet.getByRole("button", { name: "Change repositories" }).waitFor();
-		expect(await sheet.getByRole("button", { name: "Disconnect" }).count()).toBe(1);
+		expect(await sheet.getByRole("button", { name: /^More for / }).count()).toBe(1);
 	}, 60_000);
 
 	it("isn't set up without the GitHub App's settings", async () => {

@@ -1443,6 +1443,8 @@ function AppsPart({ text, count }: { text: string; count: number }) {
 	return (
 		<div className="h-dvh">
 			<AppsPage
+				team={names(count).map((id) => teamBot(text, text, id))}
+				repositoriesOf={() => ({ chosen: [], available: [`acme/${text}`] })}
 				catalogue={{
 					state: "ready",
 					apps: names(count, text).map((name, at) => ({
@@ -1458,6 +1460,10 @@ function AppsPart({ text, count }: { text: string; count: number }) {
 				onConnect={never}
 				onReconnect={never}
 				onDisconnect={async () => ({ revoked: true })}
+				onName={never}
+				onSwitch={never}
+				onRepository={never}
+				onReadRepositories={async () => {}}
 				onSeenUnrevoked={never}
 				onRemoveRule={never}
 				onReload={noop}

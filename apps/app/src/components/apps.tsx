@@ -19,13 +19,21 @@ import {
 } from "react";
 
 import { AppTile, SearchField } from "#/components/app-tile.tsx";
-import { AccountLine, refused, repositories } from "#/components/bot-apps.tsx";
+import {
+	AccountLine,
+	connectedOn,
+	refused,
+	repositories,
+	Repositories,
+} from "#/components/bot-apps.tsx";
+import { AccountMenu, BotsStep, NameStep } from "#/components/connected-app.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import type { TeamBot } from "#/components/workspace.tsx";
 import {
 	type App,
 	type AppConnection,
@@ -36,6 +44,7 @@ import {
 	matchingApps,
 	type CodeProblem,
 	type PrivateCode,
+	type RepositoryChoice,
 	type UnrevokedApp,
 	type WhyUnrevoked,
 } from "#/lib/apps.ts";
@@ -51,6 +60,15 @@ export interface AppsHandlers {
 	onConnect: (app: string) => Promise<string | undefined>;
 	onReconnect: (connection: string) => Promise<string | undefined>;
 	onDisconnect: (connection: string) => Promise<Disconnected | { refused: string }>;
+	onName: (connection: string, name: string) => Promise<string | undefined>;
+	onSwitch: (connection: string, bot: string, on: boolean) => Promise<string | undefined>;
+	onRepository: (
+		connection: string,
+		bots: readonly string[],
+		repository: string,
+		on: boolean,
+	) => Promise<string | undefined>;
+	onReadRepositories: (connection: string, bots: readonly string[]) => Promise<void>;
 	onRemoveRule: (connection: string, rule: string) => Promise<string | undefined>;
 	onSeenUnrevoked: (connection: string, why: WhyUnrevoked) => Promise<string | undefined>;
 	onReload: () => void;
@@ -61,21 +79,29 @@ export interface PrivateCodeChoice {
 	onChoose: () => Promise<string | undefined>;
 }
 
+type RepositoriesOf = (connection: string, bot: string) => RepositoryChoice;
+
 export function AppsPage({
+	team,
 	catalogue,
 	connections,
 	privateCode,
 	unrevoked = [],
 	opened,
 	problem,
+	justConnected,
+	repositoriesOf,
 	...handlers
 }: {
+	team: readonly TeamBot[];
 	catalogue: Catalogue;
 	connections: readonly AppConnection[];
 	privateCode?: PrivateCodeChoice;
 	unrevoked?: readonly UnrevokedApp[];
 	opened?: App;
 	problem?: ConnectProblem;
+	justConnected?: string;
+	repositoriesOf: RepositoriesOf;
 } & AppsHandlers) {
 	const [query, setQuery] = useState("");
 	const [kind, setKind] = useState<string>();
@@ -98,6 +124,9 @@ export function AppsPage({
 	const codeOfShown = shown?.id === "github" ? privateCode : undefined;
 	const apps = catalogue.state === "ready" ? catalogue.apps : [];
 	const connected = [...new Map(connections.map(({ app }) => [app.id, app])).values()];
+	const isWithdrawn =
+		catalogue.state === "off" ||
+		(catalogue.state === "ready" && !apps.some(({ id }) => id === shown?.id));
 	const browsing = !query.trim() && !kind;
 	const isConnected = (app: App) => accountsOf(app).length > 0;
 	const kinds = [...new Set(apps.map((app) => app.kind))].map((name) => ({
@@ -211,13 +240,14 @@ export function AppsPage({
 					<AppSheet
 						key={`manage-${shown.id}`}
 						app={shown}
+						team={team}
 						accounts={accountsOf(shown)}
+						justConnected={visit === 0 ? justConnected : undefined}
+						repositoriesOf={repositoriesOf}
 						privateCode={codeOfShown}
 						open={open !== undefined && managing}
 						onClose={close}
-						onAnother={
-							catalogue.state === "off" || codeOfShown ? undefined : () => setManaging(false)
-						}
+						onAnother={isWithdrawn || codeOfShown ? undefined : () => setManaging(false)}
 						{...handlers}
 					/>
 				</>
@@ -488,23 +518,21 @@ function AppRow({
 					{accounts.length > 1 ? `${accounts.length} accounts` : (accounts[0]?.who ?? app.what)}
 				</span>
 			</span>
-			{accounts.length > 0
-				? (expired || !isUnderConnected) && (
-						<span
-							className={cn(
-								"flex shrink-0 items-center gap-1 text-caption",
-								expired ? "text-danger" : "text-ink",
-							)}
-						>
-							<HugeiconsIcon
-								icon={expired ? Alert02Icon : Tick02Icon}
-								aria-hidden
-								className="size-3.5 shrink-0"
-							/>
-							{expired ? "Sign in again" : "Connected"}
-						</span>
-					)
-				: app.missingSetup && <span className="shrink-0 text-caption text-ink/70">Not set up</span>}
+			{accounts.length > 0 && (expired || !isUnderConnected) && (
+				<span
+					className={cn(
+						"flex shrink-0 items-center gap-1 text-caption",
+						expired ? "text-danger" : "text-ink",
+					)}
+				>
+					<HugeiconsIcon
+						icon={expired ? Alert02Icon : Tick02Icon}
+						aria-hidden
+						className="size-3.5 shrink-0"
+					/>
+					{expired ? "Sign in again" : "Connected"}
+				</span>
+			)}
 		</button>
 	);
 }
@@ -637,17 +665,6 @@ function ConnectSheet({
 		setLeaving(false);
 	};
 	const why = error && <Reason bad={!cancelled}>{error}</Reason>;
-	if (app.missingSetup) {
-		return (
-			<TaskSheet
-				open={open}
-				onOpenChange={(next) => !next && onClose()}
-				title={`${app.name} isn’t set up here`}
-				description={app.missingSetup}
-				actions={<Button onClick={onClose}>Done</Button>}
-			/>
-		);
-	}
 	if (privateCode) {
 		return (
 			<TaskSheet
@@ -699,17 +716,6 @@ function ConnectSheet({
 						{everyRepository
 							? "Gives access to every repository you can access"
 							: `Gives access to your ${app.name} account`}
-						{app.hasUnconfirmedAccess && (
-							<span className="mt-1 flex items-start gap-2">
-								<HugeiconsIcon
-									icon={Alert02Icon}
-									aria-hidden
-									className="relative top-0.5 size-4 shrink-0"
-								/>
-								Composio didn’t say which permissions this asks for. Check them on Google’s page:
-								Ditto needs only to read and send email.
-							</span>
-						)}
 					</Stop>
 					<Stop
 						mark={
@@ -735,8 +741,8 @@ function ConnectSheet({
 						last
 					>
 						{everyRepository
-							? "Off until you switch it on in a bot’s settings and choose repositories"
-							: "Off until you switch it on in a bot’s settings"}
+							? "Off until you choose which bots can use it, and in which repositories"
+							: "Off until you choose which bots can use it"}
 					</Stop>
 				</ol>
 			</div>
@@ -746,6 +752,9 @@ function ConnectSheet({
 
 type View =
 	| { at: "accounts" }
+	| { at: "bots"; id: string; isFirst?: boolean }
+	| { at: "repositories"; id: string; groups: readonly (readonly string[])[] }
+	| { at: "name"; id: string }
 	| { at: "ask"; connection: AppConnection }
 	| { at: "left"; connection: AppConnection; why: WhyUnrevoked };
 
@@ -817,100 +826,180 @@ function Unrevoked({
 
 function AppSheet({
 	app,
+	team,
 	accounts,
 	privateCode,
+	justConnected,
+	repositoriesOf,
 	open,
 	onClose,
 	onAnother,
 	onReconnect,
 	onDisconnect,
+	onName,
+	onSwitch,
+	onRepository,
+	onReadRepositories,
 	onRemoveRule,
 	onSeenUnrevoked,
 }: {
 	app: App;
+	team: readonly TeamBot[];
 	accounts: readonly AppConnection[];
 	privateCode?: PrivateCodeChoice;
+	justConnected?: string;
+	repositoriesOf: RepositoriesOf;
 	open: boolean;
 	onClose: () => void;
 	onAnother?: () => void;
-} & Pick<AppsHandlers, "onReconnect" | "onDisconnect" | "onRemoveRule" | "onSeenUnrevoked">) {
-	const [view, setView] = useState<View>({ at: "accounts" });
-	const [ending, setEnding] = useState(false);
+} & Omit<AppsHandlers, "onConnect" | "onReload">) {
+	const [view, setView] = useState<View>(() => {
+		const isUnused = accounts.some(({ id, bots }) => id === justConnected && bots.length === 0);
+		return justConnected && isUnused
+			? { at: "bots", id: justConnected, isFirst: true }
+			: { at: "accounts" };
+	});
+	const [isBusy, setIsBusy] = useState(false);
 	const done = useRef<HTMLButtonElement>(null);
-	const accountName = useRef<HTMLDivElement>(null);
-	const only = privateCode && accounts.length === 1 ? accounts[0] : undefined;
+	const only = accounts.length === 1 ? accounts[0] : undefined;
+	const codeAccount = privateCode && only;
+	const toAccounts = () => setView({ at: "accounts" });
 	const close = () => {
-		if (ending) return;
+		if (isBusy) return;
 		if (view.at === "left") void onSeenUnrevoked(view.connection.id, view.why);
 		onClose();
-		setView({ at: "accounts" });
+		toAccounts();
 	};
 	const sheet = { open, onOpenChange: (next: boolean) => !next && close() };
+	const viewed = "id" in view ? accounts.find(({ id }) => id === view.id) : undefined;
 
-	if (view.at === "accounts" && privateCode && only) {
+	const chooseRepositories = (id: string, groups: readonly (readonly string[])[]) => {
+		const [next] = groups;
+		if (!next) return toAccounts();
+		void onReadRepositories(id, next);
+		setView({ at: "repositories", id, groups });
+	};
+	const switchBots = async (
+		id: string,
+		turnedOn: readonly string[],
+		turnedOff: readonly string[],
+	) => {
+		setIsBusy(true);
+		const answers = await Promise.all([
+			...turnedOff.map((bot) => onSwitch(id, bot, false)),
+			...turnedOn.map((bot) => onSwitch(id, bot, true)),
+		]);
+		setIsBusy(false);
+		const reason = answers.find((answer) => answer !== undefined);
+		if (reason) return refused(reason);
+		if (!app.hasRepositories) return toAccounts();
+		const byChoice = new Map<string, string[]>();
+		for (const bot of turnedOn) {
+			const choice = [...repositoriesOf(id, bot).chosen].sort().join(" ");
+			byChoice.set(choice, [...(byChoice.get(choice) ?? []), bot]);
+		}
+		chooseRepositories(id, [...byChoice.values()]);
+	};
+
+	if (view.at === "bots" && viewed) {
+		return (
+			<BotsStep
+				sheet={sheet}
+				title={
+					view.isFirst
+						? `${app.name} is connected. Who can use it?`
+						: `Who can use ${nameWithin(app, viewed.who)}?`
+				}
+				team={team}
+				on={team.filter(({ name }) => viewed.bots.includes(name)).map(({ id }) => id)}
+				isFirst={view.isFirst}
+				saving={isBusy}
+				onSave={(turnedOn, turnedOff) => void switchBots(viewed.id, turnedOn, turnedOff)}
+				onLeave={toAccounts}
+			/>
+		);
+	}
+
+	const [group, ...laterGroups] = view.at === "repositories" ? view.groups : [];
+	const [first] = group ?? [];
+	if (viewed && group && first) {
+		const names = team.filter(({ id }) => group.includes(id)).map(({ name }) => name);
+		const choice = repositoriesOf(viewed.id, first);
 		return (
 			<TaskSheet
 				{...sheet}
-				title={app.name}
-				initialFocus={() => accountName.current ?? true}
+				title={`Repositories for ${listed(names)}`}
+				description={
+					choice.hasPrivateCode
+						? `Every bot can read the private code ${listed(names)} ${names.length === 1 ? "downloads" : "download"} from these.`
+						: undefined
+				}
 				actions={
-					<>
-						{only.expired && (
-							<ReconnectButton key="reconnect" connection={only} onReconnect={onReconnect} />
-						)}
-						{privateCode.access.state !== "not-set-up" && (
-							<ChooseCode key="code" {...privateCode} isPrimary={!only.expired} />
-						)}
-						<Button
-							key="disconnect"
-							variant={privateCode.access.state === "added" ? "outline" : "ghost"}
-							onClick={() => setView({ at: "ask", connection: only })}
-						>
-							Disconnect
-						</Button>
-					</>
+					<Button
+						key={`done-${first}`}
+						autoFocus
+						onClick={() => chooseRepositories(viewed.id, laterGroups)}
+					>
+						{laterGroups.length > 0 ? "Next" : "Done"}
+					</Button>
 				}
 			>
-				<div className="flex flex-col gap-4">
-					<div
-						ref={accountName}
-						tabIndex={-1}
-						className="flex min-w-0 items-center gap-3 outline-none"
-					>
-						<AppTile app={app} />
-						<div className="flex min-w-0 flex-1 flex-col">
-							<WhoseAccount connection={only} />
-							{privateCode.access.state === "added" && (
-								<span className="text-caption text-ink/70 tabular-nums">
-									{repositories(privateCode.access.repositories, "private")}
-								</span>
-							)}
-						</div>
-					</div>
-					<CodeProblem access={privateCode.access} />
-					<SavedRules connection={only} onRemoveRule={onRemoveRule} />
-				</div>
+				<Repositories
+					key={first}
+					bot={listed(names)}
+					connection={viewed}
+					choice={choice}
+					onChange={async (repository, on) => {
+						const reason = await onRepository(viewed.id, group, repository, on);
+						if (reason) refused(reason);
+					}}
+					onReload={() => void onReadRepositories(viewed.id, group)}
+				/>
 			</TaskSheet>
 		);
 	}
 
-	if (view.at === "accounts") {
+	if (view.at === "name" && viewed) {
+		return (
+			<NameStep
+				sheet={sheet}
+				connection={viewed}
+				onSave={async (name) => {
+					const isTaken = accounts.some(({ id, who }) => id !== viewed.id && who === name);
+					return isTaken
+						? `Another ${app.name} account is already called “${name}”.`
+						: onName(viewed.id, name);
+				}}
+				onLeave={toAccounts}
+			/>
+		);
+	}
+
+	if (view.at !== "ask" && view.at !== "left") {
+		const unused = only && !only.expired && only.bots.length === 0 ? only : undefined;
 		return (
 			<TaskSheet
 				{...sheet}
 				title={app.name}
-				description="Switch it on for a bot in that bot’s settings."
 				initialFocus={() => done.current ?? true}
 				actions={
 					<>
-						<Button key="done" ref={done} onClick={close}>
-							Done
-						</Button>
-						{onAnother && (
-							<Button key="another" variant="outline" onClick={onAnother}>
-								Connect another account
+						{unused && (
+							<Button key="turn-on" onClick={() => setView({ at: "bots", id: unused.id })}>
+								Turn on for a bot
 							</Button>
 						)}
+						{unused && onAnother && <Another key="another" onClick={onAnother} />}
+						<Button
+							key="done"
+							ref={done}
+							autoFocus
+							variant={unused ? "ghost" : "default"}
+							onClick={close}
+						>
+							Done
+						</Button>
+						{!unused && onAnother && <Another key="another-last" onClick={onAnother} />}
 					</>
 				}
 			>
@@ -919,6 +1008,10 @@ function AppSheet({
 						<Account
 							key={connection.id}
 							connection={connection}
+							privateCode={codeAccount && privateCode}
+							hasMainAction={connection === unused}
+							onChooseBots={() => setView({ at: "bots", id: connection.id })}
+							onName={() => setView({ at: "name", id: connection.id })}
 							onReconnect={onReconnect}
 							onRemoveRule={onRemoveRule}
 							onDisconnect={() => setView({ at: "ask", connection })}
@@ -949,11 +1042,11 @@ function AppSheet({
 		);
 	}
 
-	const losesCode = only && privateCode?.access.state === "added";
+	const losesCode = codeAccount && privateCode.access.state === "added";
 	return (
 		<TaskSheet
 			{...sheet}
-			title={`Disconnect ${only ? app.name : account}?`}
+			title={`Disconnect ${codeAccount ? app.name : account}?`}
 			description={
 				losesCode
 					? "Your bots can’t fetch or push private code any more. Code already on the computer stays there."
@@ -966,11 +1059,11 @@ function AppSheet({
 					<Button
 						key="disconnect"
 						variant="destructive"
-						loading={ending}
+						loading={isBusy}
 						onClick={async () => {
-							setEnding(true);
+							setIsBusy(true);
 							const ended = await onDisconnect(connection.id);
-							setEnding(false);
+							setIsBusy(false);
 							if ("refused" in ended) return refused(ended.refused);
 							if (!ended.revoked) return setView({ at: "left", connection, why: ended.why });
 							toast({
@@ -978,25 +1071,19 @@ function AppSheet({
 								state: "success",
 								message: `${connection.who ?? app.name} is disconnected`,
 							});
-							setView({ at: "accounts" });
+							toAccounts();
 							if (accounts.length <= 1) onClose();
 						}}
 					>
 						Disconnect
 					</Button>
-					<Button
-						key="keep"
-						autoFocus
-						variant="ghost"
-						disabled={ending}
-						onClick={() => setView({ at: "accounts" })}
-					>
+					<Button key="keep" autoFocus variant="ghost" disabled={isBusy} onClick={toAccounts}>
 						Keep it
 					</Button>
 				</>
 			}
 		>
-			{!only && (
+			{!codeAccount && (
 				<p className="text-pretty text-ink/70">
 					Past answers, files, your models and how you sign in to Ditto stay as they are.
 				</p>
@@ -1011,55 +1098,87 @@ function countOf(rules: readonly AppRule[]): string {
 	return rules.length === 1 ? "1 action always allowed" : `${rules.length} actions always allowed`;
 }
 
+const Another = ({ onClick }: { onClick: () => void }) => (
+	<Button variant="outline" onClick={onClick}>
+		Add another account
+	</Button>
+);
+
 function Account({
 	connection,
+	privateCode,
+	hasMainAction,
+	onChooseBots,
+	onName,
 	onReconnect,
 	onDisconnect,
 	onRemoveRule,
 }: {
 	connection: AppConnection;
+	privateCode?: PrivateCodeChoice;
+	hasMainAction: boolean;
+	onChooseBots: () => void;
+	onName: () => void;
 	onReconnect: AppsHandlers["onReconnect"];
 	onDisconnect: () => void;
 	onRemoveRule: AppsHandlers["onRemoveRule"];
 }) {
-	const { app, who, expired, bots } = connection;
+	const { app, who, expired, connectedAt, bots } = connection;
+	const code = privateCode?.access;
+	const isUnused = bots.length === 0;
 	return (
-		<li className="flex flex-col gap-1 rounded-lg bg-ink/6 p-3">
-			<div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-				<div className="flex min-w-0 flex-1 basis-40 flex-col">
-					<WhoseAccount connection={connection} />
-					<span className="text-caption text-pretty text-ink/70">
-						{bots.length === 0
+		<li className="flex flex-col gap-2 rounded-lg bg-ink/6 p-3">
+			<div className="flex items-start gap-3">
+				<div className="flex min-w-0 flex-1 flex-col">
+					{expired ? (
+						<AccountLine connection={connection} />
+					) : (
+						<span className="font-medium wrap-anywhere">{who ?? connectedOn(connectedAt)}</span>
+					)}
+					<span className="text-caption text-pretty wrap-anywhere text-ink/70">
+						{isUnused
 							? "Off for every bot"
 							: `On for ${bots.length > 3 ? `${bots.length} bots` : listed(bots)}`}
 					</span>
-				</div>
-				<div className="flex gap-2">
-					{expired && (
-						<ReconnectButton
-							size="sm"
-							variant="secondary"
-							className="max-md:h-11"
-							connection={connection}
-							onReconnect={onReconnect}
-						/>
+					{code?.state === "added" && (
+						<span className="text-caption text-ink/70 tabular-nums">
+							{repositories(code.repositories, "private")}
+						</span>
 					)}
-					<Button size="sm" variant="outline" className="max-md:h-11" onClick={onDisconnect}>
-						Disconnect<span className="sr-only"> {who ?? app.name}</span>
-					</Button>
 				</div>
+				<AccountMenu connection={connection} onName={onName} onDisconnect={onDisconnect} />
+			</div>
+			{code && <CodeProblem access={code} />}
+			<div className="flex flex-wrap gap-2 empty:hidden">
+				{expired ? (
+					<ReconnectButton
+						size="sm"
+						variant="secondary"
+						className="max-md:h-11"
+						connection={connection}
+						onReconnect={onReconnect}
+					/>
+				) : (
+					!hasMainAction && (
+						<Button
+							size="sm"
+							variant={isUnused ? "secondary" : "outline"}
+							className="max-md:h-11"
+							onClick={onChooseBots}
+						>
+							{isUnused ? "Turn on for a bot" : "Choose bots"}
+							<span className="sr-only">
+								{isUnused ? " with" : " for"} {who ?? app.name}
+							</span>
+						</Button>
+					)
+				)}
+				{privateCode && code?.state !== "not-set-up" && <ChooseCode {...privateCode} />}
 			</div>
 			<SavedRules connection={connection} onRemoveRule={onRemoveRule} />
 		</li>
 	);
 }
-
-const WhoseAccount = ({ connection }: { connection: AppConnection }) =>
-	connection.who && !connection.expired ? (
-		<span className="font-medium wrap-anywhere">{connection.who}</span>
-	) : (
-		<AccountLine connection={connection} />
-	);
 
 function ReconnectButton({
 	connection: { id, app, who },
@@ -1086,12 +1205,14 @@ function ReconnectButton({
 	);
 }
 
-function ChooseCode({ access, onChoose, isPrimary }: PrivateCodeChoice & { isPrimary: boolean }) {
+function ChooseCode({ access, onChoose }: PrivateCodeChoice) {
 	const [leaving, setLeaving] = useState(false);
 	const isAdded = access.state === "added";
 	return (
 		<Button
-			variant={isPrimary && !isAdded ? "default" : "outline"}
+			size="sm"
+			variant="outline"
+			className="max-md:h-11"
 			loading={leaving}
 			onClick={async () => {
 				setLeaving(true);

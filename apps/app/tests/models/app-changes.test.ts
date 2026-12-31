@@ -430,7 +430,7 @@ describe("a change the owner always allows", () => {
 		await open(page, "/?view=apps");
 		await page.getByRole("button", { name: /^GitHub/ }).click();
 		const sheet = page.getByRole("dialog");
-		await sheet.getByRole("button", { name: "Disconnect" }).waitFor();
+		await sheet.getByRole("button", { name: "Choose bots" }).waitFor();
 		await sheet.getByRole("button", { name: "1 action always allowed" }).click();
 		await sheet.getByRole("button", { name: "Ask again for Create an issue comment" }).click();
 		await sheet.getByText("always allowed").waitFor({ state: "detached" });

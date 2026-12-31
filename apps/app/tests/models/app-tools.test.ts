@@ -1466,7 +1466,7 @@ describe("an app that stops accepting its access", () => {
 		await sheet.getByRole("button", { name: "Reconnect ada" }).click();
 		await arrived;
 		await sheet.getByRole("button", { name: "Reconnect ada" }).waitFor({ state: "detached" });
-		await sheet.getByRole("button", { name: "Disconnect" }).waitFor();
+		await sheet.getByRole("button", { name: "Choose bots" }).waitFor();
 		expect(await sheet.getByRole("button", { name: /^Reconnect/ }).count()).toBe(0);
 		await expect.poll(() => page.getByText("Sign in again").count()).toBe(0);
 

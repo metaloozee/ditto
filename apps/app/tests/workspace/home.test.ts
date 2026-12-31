@@ -2,6 +2,7 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { newVisitor, open } from "../auth/visitor.ts";
+import { chooseForAccount } from "./connect-app.ts";
 
 const PHONE: BrowserContextOptions = {
 	viewport: { width: 390, height: 844 },
@@ -151,20 +152,13 @@ describe("the app connections preview", () => {
 		await notice.waitFor({ state: "hidden" });
 	});
 
-	it("doesn’t offer to connect Gmail where it isn’t set up", async () => {
-		const page = await preview("no-gmail");
-		await page.getByRole("button", { name: /^Gmail .*Not set up/ }).click();
-		const sheet = page.getByRole("dialog", { name: "Gmail isn’t set up here" });
-		await sheet.waitFor();
-		expect(await sheet.getByRole("button", { name: /Continue/ }).count()).toBe(0);
-	});
-
 	it("disconnects one of two accounts without ever starting on Disconnect", async () => {
 		const page = await preview("browse");
 		await page.getByRole("button", { name: /^Gmail 2 accounts/ }).press("Enter");
 		const sheet = page.getByRole("dialog", { name: "Gmail" });
 		await expect.poll(() => focused(sheet.getByRole("button", { name: "Done" }))).toBe(true);
-		await sheet.getByRole("button", { name: "Disconnect ada@example.com" }).press("Enter");
+		await sheet.getByRole("button", { name: "More for ada@example.com" }).press("Enter");
+		await page.getByRole("menuitem", { name: "Disconnect…" }).press("Enter");
 		const ask = page.getByRole("dialog", { name: "Disconnect ada@example.com?" });
 		await ask.getByText("Support loses it at once", { exact: false }).waitFor();
 		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
@@ -172,6 +166,40 @@ describe("the app connections preview", () => {
 		await page.getByText("ada@example.com is disconnected").waitFor();
 		await sheet.getByText("ada@acme.example needs you to sign in again").waitFor();
 		expect(await sheet.getByText("ada@example.com").count()).toBe(0);
+	});
+
+	it("asks who can use a new app, and offers that again after Not now", async () => {
+		const page = await preview("connected", PHONE);
+		const first = page.getByRole("dialog", { name: "Linear is connected. Who can use it?" });
+		await first.getByRole("button", { name: "Not now" }).click();
+		const sheet = page.getByRole("dialog", { name: "Linear", exact: true });
+		await sheet.getByRole("button", { name: "Turn on for a bot" }).click();
+		const again = page.getByRole("dialog", { name: "Who can use this Linear account?" });
+		await again.getByRole("checkbox", { name: "Writer" }).click();
+		await again.getByRole("button", { name: "Turn on for Writer" }).click();
+		await sheet.getByText("On for Writer").waitFor();
+		expect(await sheet.getByRole("button", { name: "Turn on for a bot" }).count()).toBe(0);
+	});
+
+	it("names an account from the keyboard, and never offers that for one the app named", async () => {
+		const page = await preview("browse");
+		await page.getByRole("button", { name: /^Linear/ }).press("Enter");
+		const sheet = page.getByRole("dialog", { name: "Linear", exact: true });
+		await sheet.getByRole("button", { name: /^More for / }).press("Enter");
+		await page.getByRole("menuitem", { name: "Name account…" }).press("Enter");
+		const field = page.getByRole("textbox", { name: "Account name" });
+		await expect.poll(() => focused(field)).toBe(true);
+		await field.fill("Roadmap");
+		await field.press("Enter");
+		await sheet.getByText("Roadmap").waitFor();
+		await sheet.getByRole("button", { name: "More for Roadmap" }).press("Enter");
+		await page.getByRole("menuitem", { name: "Rename…" }).waitFor();
+
+		const other = await preview("browse");
+		await other.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
+		await other.getByRole("button", { name: "More for ada-lovelace" }).click();
+		await other.getByRole("menuitem", { name: "Disconnect…" }).waitFor();
+		expect(await other.getByRole("menuitem").count()).toBe(1);
 	});
 
 	it("forgets a cancelled connection when the app is opened again", async () => {
@@ -212,8 +240,9 @@ describe("the app connections preview", () => {
 	it("shows a disconnection under way and holds the sheet open", async () => {
 		const page = await preview("disconnecting");
 		await page.getByRole("button", { name: /^Linear/ }).click();
-		await page.getByRole("dialog").getByText("Linear didn’t say which account this is").waitFor();
-		await page.getByRole("button", { name: "Disconnect Linear" }).click();
+		const sheet = page.getByRole("dialog", { name: "Linear", exact: true });
+		await sheet.getByRole("button", { name: /^More for the account connected / }).click();
+		await page.getByRole("menuitem", { name: "Disconnect…" }).click();
 		const ask = page.getByRole("dialog", { name: "Disconnect this Linear account?" });
 		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
 		await expect.poll(() => ask.getByRole("button", { name: "Keep it" }).isDisabled()).toBe(true);
@@ -224,7 +253,8 @@ describe("the app connections preview", () => {
 	it("says why it left the access at the app when another account may share it", async () => {
 		const page = await preview("unrevoked-shared");
 		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
-		await page.getByRole("button", { name: "Disconnect ada-lovelace" }).click();
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await chooseForAccount(page, sheet, "ada-lovelace", "Disconnect…");
 		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
 		const left = page.getByRole("dialog", { name: "GitHub may still list Composio" });
 		await left.getByText("that could also end another account you connected").waitFor();
@@ -320,33 +350,24 @@ describe("the private repositories preview", () => {
 	};
 	const focused = (target: Locator) =>
 		target.evaluate((element) => element === document.activeElement);
-	const sheetKeepsFocus = async (page: Page, sheet: Locator) => {
-		await expect.poll(() => focused(sheet)).toBe(true);
-		await page.evaluate(
-			() =>
-				new Promise<void>((settled) => {
-					requestAnimationFrame(() => requestAnimationFrame(() => settled()));
-				}),
-		);
-	};
 
 	it("connects GitHub, adds private code and disconnects both at once, from the keyboard", async () => {
 		const page = await preview("new");
 		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
 		await sheet.getByRole("button", { name: "Connect GitHub" }).press("Enter");
-		await sheet.getByText("ada-lovelace").waitFor();
+		await sheet.getByText("ada-lovelace", { exact: true }).waitFor();
 		await sheet.getByRole("button", { name: "Add private code" }).press("Enter");
 		await sheet.getByText("20 private repositories").waitFor();
 		await sheet.getByRole("button", { name: "Change repositories" }).waitFor();
 
-		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		await chooseForAccount(page, sheet, "ada-lovelace", "Disconnect…");
 		const ask = page.getByRole("dialog", { name: "Disconnect GitHub?" });
 		await ask.getByText("Code already on the computer stays there.", { exact: false }).waitFor();
 		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
 		await page.keyboard.press("Enter");
 		await sheet.getByText("20 private repositories").waitFor();
-		await sheetKeepsFocus(page, sheet);
-		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		await expect.poll(() => focused(sheet.getByRole("button", { name: "Done" }))).toBe(true);
+		await chooseForAccount(page, sheet, "ada-lovelace", "Disconnect…");
 		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
 		await ask.waitFor({ state: "hidden" });
 		await page.getByRole("button", { name: "GitHub Issues, pull requests and files" }).waitFor();
@@ -450,7 +471,8 @@ describe("the private repositories preview", () => {
 		"fits a $viewport.width px screen with controls a thumb can hit",
 		async (device) => {
 			for (const [state, control] of [
-				["connected", { role: "button", name: "Disconnect" }],
+				["connected", { role: "button", name: "More for ada-lovelace" }],
+				["connected", { role: "button", name: /^Change repositories/ }],
 				["sites", { role: "button", name: "Allow only docs.stripe.com" }],
 				["push-many-files", { role: "button", name: "Allow once" }],
 				["push-workflow", { role: "link", name: /^checkout-timer\.patch/ }],

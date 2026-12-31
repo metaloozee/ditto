@@ -4,13 +4,14 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useId, useState } from "react";
 
 import { AppTile, SearchField } from "#/components/app-tile.tsx";
+import { sentAt } from "#/components/conversation-history.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Checkbox } from "#/components/ui/checkbox.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { accountName, type AppConnection, type BotApp, type RepositoryChoice } from "#/lib/apps.ts";
+import type { AppConnection, BotApp, RepositoryChoice } from "#/lib/apps.ts";
 
 export const refused = (description: string) =>
 	toast({ id: "notice-apps", state: "error", message: "Nothing changed", description });
@@ -33,25 +34,29 @@ const split = ({ chosen, available, isCut }: RepositoryChoice) =>
 				gone: chosen.filter((name) => !available.includes(name)),
 			};
 
-export function AccountLine({ connection }: { connection: AppConnection }) {
-	const { who, expired } = connection;
-	if (who && !expired) {
-		return <span className="text-caption wrap-anywhere text-ink/70">{who}</span>;
+export const connectedOn = (at: string) =>
+	`Connected ${sentAt(at).day.replace(/^(Today|Yesterday)$/, (day) => day.toLowerCase())}`;
+
+export function AccountLine({
+	connection: { app, who, expired, connectedAt },
+}: {
+	connection: AppConnection;
+}) {
+	if (!expired) {
+		return (
+			<span className="text-caption wrap-anywhere text-ink/70">
+				{who ?? connectedOn(connectedAt)}
+			</span>
+		);
 	}
 	return (
-		<span
-			className={`flex items-start gap-2 text-caption ${expired ? "text-danger" : "text-ink/70"}`}
-		>
+		<span className="flex items-start gap-2 text-caption text-danger">
 			<HugeiconsIcon
 				icon={Alert02Icon}
 				aria-hidden
 				className="relative top-0.5 size-3.5 shrink-0"
 			/>
-			<span className="min-w-0 wrap-anywhere">
-				{expired
-					? `${who ?? connection.app.name} needs you to sign in again`
-					: accountName(connection)}
-			</span>
+			<span className="min-w-0 wrap-anywhere">{who ?? app.name} needs you to sign in again</span>
 		</span>
 	);
 }
@@ -226,7 +231,7 @@ function RepositoryCount({ choice }: { choice: RepositoryChoice }) {
 	);
 }
 
-function Repositories({
+export function Repositories({
 	bot,
 	connection,
 	choice,

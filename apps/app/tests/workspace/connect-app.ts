@@ -1,4 +1,4 @@
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, inject } from "vite-plus/test";
 
 import type { ReconnectRequest } from "../../src/workspace-rpc.ts";
@@ -6,6 +6,11 @@ import type { AppConsent, ComposioPlan } from "../auth/fake-composio.ts";
 
 export const composio = (path: string, init?: RequestInit) =>
 	fetch(`${inject("upstreamUrl")}/__composio/${path}`, init);
+
+export async function chooseForAccount(page: Page, sheet: Locator, account: string, item: string) {
+	await sheet.getByRole("button", { name: `More for ${account}` }).click();
+	await page.getByRole("menuitem", { name: item }).click();
+}
 
 export async function plan(next: ComposioPlan) {
 	const set = await composio("plan", { method: "PUT", body: JSON.stringify(next) });

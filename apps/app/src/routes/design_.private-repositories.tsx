@@ -23,6 +23,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import type { BotApp, PrivateCode } from "#/lib/apps.ts";
 import type { ProposedPush, PushApproval, UncertainPush } from "#/lib/pushes.ts";
 
+import { usePreviewApps } from "./-apps-preview.ts";
 import { APPS, CONNECTIONS, GITHUB, RESEARCHER_APPS } from "./-apps-sample.ts";
 import { BotAppsPreview, PREVIEW_ACCESS } from "./-bot-apps-preview.tsx";
 import {
@@ -34,7 +35,7 @@ import {
 	PUSH,
 	WORKFLOW_PUSH,
 } from "./-pushes-sample.ts";
-import { botAt, Home, StateNav, useHome } from "./-sample.tsx";
+import { botAt, DITTO, FULL_TEAM, Home, StateNav, useHome } from "./-sample.tsx";
 
 const ADDED: PrivateCode = { state: "added", repositories: 20 };
 
@@ -137,12 +138,16 @@ function Preview({ state }: { state: State }) {
 
 const nothing = async () => undefined;
 
+const TEAM = [DITTO, ...FULL_TEAM];
+
 function GitHubInApps({ state }: { state: GitHubState }) {
 	const home = useHome("ditto", false);
-	const [connections, setConnections] = useState(
-		state === "new" ? [] : CONNECTIONS.filter(({ app }) => app === GITHUB),
-	);
 	const [access, setAccess] = useState<PrivateCode>(GITHUB_STATES[state]);
+	const { connections, setConnections, handlers } = usePreviewApps(
+		state === "new" ? [] : CONNECTIONS.filter(({ app }) => app === GITHUB),
+		TEAM,
+		access.state === "added",
+	);
 	const [returns, setReturns] = useState(0);
 	return (
 		<Home
@@ -162,6 +167,7 @@ function GitHubInApps({ state }: { state: GitHubState }) {
 						},
 					}}
 					opened={GITHUB}
+					{...handlers}
 					onConnect={async () => {
 						setConnections(CONNECTIONS.filter(({ app }) => app === GITHUB));
 						setReturns((was) => was + 1);
@@ -174,12 +180,6 @@ function GitHubInApps({ state }: { state: GitHubState }) {
 						return { revoked: true };
 					}}
 					onSeenUnrevoked={nothing}
-					onRemoveRule={async (_, rule) => {
-						setConnections((was) =>
-							was.map((each) => ({ ...each, rules: each.rules.filter(({ id }) => id !== rule) })),
-						);
-						return undefined;
-					}}
 					onReload={() => {}}
 				/>
 			}
