@@ -150,6 +150,12 @@ function told(refusal: AppRefusal, app: string) {
 	return { ...answer({ refused: text }), ...(ends && { control: { terminate: true } }) };
 }
 
+function noSuchApp(usable: readonly UsableApp[]): string {
+	if (!usable.length) return REFUSED["no-such-app"];
+	const names = usable.map((each) => `- "${each.handle}" is ${labelOf(each)}`).join("\n");
+	return `No app by that name is switched on for you. These are, by their exact names:\n${names}\nA name stays with one account, so an account the owner connects later gets a name such as "github:2". If one of these is the account the owner means, call again with its exact name. Otherwise tell the owner, who can switch one on in your settings.`;
+}
+
 function toldNotMade(refusal: AppRefusal, app: string) {
 	const { output, ...rest } = told(refusal, app);
 	const [said] = output;
@@ -232,10 +238,15 @@ const UNKNOWN: Record<Extract<MissingApp, { unknown: unknown }>["unknown"], stri
 	off: "Apps aren't set up on this Ditto, so none can be connected. Tell the owner.",
 };
 
-function whereToGet(found: MissingApp, canHandOn: boolean): string {
+function whereToGet(found: MissingApp, canHandOn: boolean, usable: readonly UsableApp[]): string {
 	if ("unknown" in found) return UNKNOWN[found.unknown];
 	if ("switchedOn" in found) {
-		return `${found.switchedOn.name} is switched on for you. If you have no tool for it in this reply, ask the owner to ask again.`;
+		const { id, name } = found.switchedOn;
+		const names = usable.filter(({ app }) => app.id === id).map(({ handle }) => `"${handle}"`);
+		if (names.length) {
+			return `${name} is switched on for you. Use it with ${FIND_APP_ACTION} and ${RUN_APP_ACTION} by its exact name: ${names.join(" or ")}.`;
+		}
+		return `${name} is switched on for you. If you have no tool for it in this reply, ask the owner to ask again.`;
 	}
 	const { missing, accounts, holders } = found;
 	const { name } = missing;
@@ -292,7 +303,7 @@ function toldAgain(opened: Exclude<Reopened, { missing: unknown } | { refused: u
 	});
 }
 
-const missingApp = (orders: AppOrders) =>
+const missingApp = (usable: readonly UsableApp[], orders: AppOrders) =>
 	defineTool({
 		name: MISSING_APP,
 		description:
@@ -301,7 +312,7 @@ const missingApp = (orders: AppOrders) =>
 		replay: "safe",
 		execute: async ({ app }) => {
 			const { found, canHandOn } = await orders.missing(app);
-			return answer({ text: whereToGet(found, canHandOn) });
+			return answer({ text: whereToGet(found, canHandOn, usable) });
 		},
 	});
 
@@ -311,7 +322,7 @@ export function appTools(
 ): ToolRegistration[] {
 	return [
 		...(usable.length ? usingTools(usable, earlier, orders) : []),
-		...(isSetUp ? [missingApp(orders)] : []),
+		...(isSetUp ? [missingApp(usable, orders)] : []),
 	];
 }
 
@@ -321,6 +332,13 @@ function usingTools(
 	orders: AppOrders,
 ): ToolRegistration[] {
 	const nameOf = (handle: string) => appNamed(usable, handle)?.app.name ?? "The app";
+	const toldOf = (refusal: AppRefusal, handle: string) => {
+		if (!("refused" in refusal) || refusal.refused !== "no-such-app") {
+			return told(refusal, nameOf(handle));
+		}
+		const switchedOff = appNamed(usable, handle);
+		return answer({ refused: noSuchApp(usable.filter((each) => each !== switchedOff)) });
+	};
 
 	const find = defineTool({
 		name: FIND_APP_ACTION,
@@ -330,7 +348,7 @@ function usingTools(
 		replay: "safe",
 		execute: async ({ app, query }) => {
 			const found = await orders.find(app, query);
-			return "actions" in found ? answer({ text: listed(found) }) : told(found, nameOf(app));
+			return "actions" in found ? answer({ text: listed(found) }) : toldOf(found, app);
 		},
 	});
 
@@ -357,7 +375,7 @@ function usingTools(
 				return answer({ text: `${name} answered, and there is nothing: the answer is empty.` });
 			}
 			if ("repositories" in read) return answer({ text: chosenAre(read.repositories) });
-			if (!("part" in read)) return told(read, name);
+			if (!("part" in read)) return toldOf(read, app);
 			const { text, next } = read.part;
 			const rest =
 				next === undefined

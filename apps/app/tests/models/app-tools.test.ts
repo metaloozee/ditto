@@ -865,6 +865,7 @@ describe("reading email from a conversation", () => {
 		expect(await callsMade(() => ask(signedIn, "Read both inboxes"))).toHaveLength(1);
 		const [other, named] = await toolsAnswered(signedIn);
 		expect(other).toContain("No app by that name is switched on for you");
+		expect(other).toContain('"gmail" is Gmail (ada@work.example)');
 		expect(named).toContain("only use the mailbox of the connected account");
 		expect(JSON.stringify(await workersAiConversations(accountId))).not.toContain(
 			"Gmail (ada@home.example)",
@@ -1131,6 +1132,37 @@ describe("which bots can use apps", () => {
 		await ask(signedIn, "Hi");
 		const [said] = await workersAiConversations(signedIn.accountId);
 		expect(JSON.stringify(said)).not.toContain("github");
+	});
+
+	it("is told the exact name of the account that took a disconnected one's place", async () => {
+		const signedIn = await withApps();
+		const { access, botId, connection, context } = signedIn;
+		await answering({ [ISSUES]: [{ data: { issues: [] } }] });
+		await runs(ISSUES);
+		await says("Nothing is open.");
+		await ask(signedIn, "What's open on GitHub?");
+		await disconnectApp(context, connection);
+		const other = await connected(context, "grace");
+		await answering({ [ISSUES]: [{ data: { issues: [{ title: MARKER }] } }] });
+		expect(await access.turn(other, botId, true)).toBe(204);
+		expect(await access.choose(other, botId, "acme/web")).toBe(204);
+
+		await replyToNext({
+			calls: [{ name: "find_app_action", arguments: { app: "github", query: "list issues" } }],
+		});
+		await runs(ISSUES);
+		await replyToNext({ calls: [{ name: "missing_app", arguments: { app: "GitHub" } }] });
+		await runs(ISSUES, WEB, { app: "github:2" });
+		await says("One is open.");
+		const calls = await callsMade(() => ask(signedIn, "And now?"));
+		expect(calls).toEqual([{ tool_slug: ISSUES, arguments: WEB }]);
+		const [looked, ran, missing, read] = (await workersAiConversations(signedIn.accountId))
+			.slice(-4)
+			.map(toolAnswerIn);
+		expect(looked).toContain('"github:2" is GitHub (grace)');
+		expect(ran).toContain('"github:2" is GitHub (grace)');
+		expect(missing).toContain('by its exact name: "github:2"');
+		expect(read).toContain(MARKER);
 	});
 
 	it("reads from an app on the owner's own connection", async () => {
