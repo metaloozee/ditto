@@ -27,7 +27,7 @@ const PUBLISHED = /^\/api\/workspaces\/([^/]+)\/files\/(published\/[^?#]+)$/;
 export function publishedNameIn(link: string): string | null {
 	const [, workspaceId, path] = PUBLISHED.exec(link) ?? [];
 	const key = workspaceId && path && requestedFileKey(workspaceId, path);
-	return key ? key.slice(`${workspaceId}/published/`.length) : null;
+	return key ? key.slice(key.lastIndexOf("/") + 1) : null;
 }
 
 export function requestedFileKey(workspaceId: string, encodedPath: string): string | null {

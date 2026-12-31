@@ -16,6 +16,7 @@ describe("web addresses in a bot's words", () => {
 		["Is it https://example.com/?q=1&r=2#top?", "https://example.com/?q=1&r=2#top"],
 		["(https://en.wikipedia.org/wiki/Tea_(meal))", "https://en.wikipedia.org/wiki/Tea_(meal)"],
 		["https://example.com/茶。次の文", "https://example.com/茶"],
+		["It's at 'https://example.com/a', he said.", "https://example.com/a"],
 	])("link without the sentence around them: %s", (text, href) => {
 		expect(links(text)).toEqual([{ href, label: href }]);
 		expect(shown(text)).toBe(text);
@@ -38,14 +39,17 @@ describe("web addresses in a bot's words", () => {
 });
 
 describe("a published file's path in a bot's words", () => {
-	it("shows as the file's name", () => {
-		const link = publishedLink("w-1", "reports/Prices für 2027.md");
-		expect(linkedText(`The report is at ${link}.`)).toEqual([
-			"The report is at ",
-			{ href: link, label: "reports/Prices für 2027.md" },
-			".",
-		]);
-	});
+	it.each(["Prices für 2027.md", "owner's-notes.md", "notes (1).md"])(
+		"shows as the file's name alone: %s",
+		(name) => {
+			const link = publishedLink("w-1", `7d0c1c4e-5a55-4f0e-9d3b-2f1f3c1f8a11/${name}`);
+			expect(linkedText(`The report is at ${link}.`)).toEqual([
+				"The report is at ",
+				{ href: link, label: name },
+				".",
+			]);
+		},
+	);
 
 	it.each([
 		"/api/workspaces/w-1/bots",

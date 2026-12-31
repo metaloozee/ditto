@@ -77,7 +77,7 @@ describe("links in a bot's reply", () => {
 		const { context, workspaceId } = await owner();
 		const page = await context.newPage();
 		await connectKey(context);
-		const file = `/api/workspaces/${workspaceId}/files/published/prices.md`;
+		const file = `/api/workspaces/${workspaceId}/files/published/7d0c1c4e/prices.md`;
 		await replyToNextOpenCodeTurn({
 			deltas: ["It's https://example.com/iss", `ues/187. The report is at ${file}.`],
 		});

@@ -3,7 +3,7 @@ import { publishedNameIn } from "#/lib/workspace-files.ts";
 export type TextPiece = string | { href: string; label: string };
 
 const ADDRESS =
-	/https?:\/\/[^\s<>"'`“”、。，）」』】]+|(?<![\w/.:-])\/api\/workspaces\/[^\s<>"'`“”、。，）」』】]+/gi;
+	/https?:\/\/[^\s<>"`“”、。，）」』】]+|(?<![\w/.:-])\/api\/workspaces\/[^\s<>"`“”、。，）」』】]+/gi;
 const CLOSES: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 
 const count = (text: string, character: string) => text.split(character).length - 1;
@@ -15,7 +15,7 @@ function withoutSentenceEnd(address: string): string {
 		const opening = CLOSES[last];
 		const kept = address.slice(0, end);
 		const isUnopened = opening !== undefined && count(kept, last) > count(kept, opening);
-		if (!isUnopened && !/[.,;:!?…*]/.test(last)) break;
+		if (!isUnopened && !/[.,;:!?…*']/.test(last)) break;
 	}
 	return address.slice(0, end);
 }
