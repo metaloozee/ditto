@@ -116,6 +116,16 @@ describe("reading an answer that says 200", () => {
 		["not-found", {}, '{"message":"Not Found","status":"404"}'],
 		["no-permission", { status_code: 403, message: "Resource not accessible" }, null],
 		["limited", { status_code: 403, message: "API rate limit exceeded" }, null],
+		[
+			"limited",
+			{
+				status_code: 403,
+				message:
+					"Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'",
+			},
+			null,
+		],
+		["limited", { status_code: 403, errors: [{ reason: "rateLimitExceeded" }] }, null],
 		["limited", { status_code: 429 }, null],
 		["access-lost", { status_code: 401 }, null],
 		["bad-arguments", { status_code: 422 }, null],

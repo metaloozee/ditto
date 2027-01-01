@@ -125,7 +125,8 @@ export function readAnswer(answer: Answered): { data: unknown } | AppFailure {
 	if (type !== "failed") return { failed: "unclassified" };
 	const told = `${JSON.stringify(data) ?? ""} ${typeof error === "string" ? error : ""}`;
 	const status = statusOf(data, error);
-	if (status === 429 || (status === 403 && /rate limit/i.test(told))) return { failed: "limited" };
+	if (status === 429 || (status === 403 && /rate[ _]?limit|quota exceeded/i.test(told)))
+		return { failed: "limited" };
 	if (status === 401) return { failed: "access-lost" };
 	if (status === 403) return { failed: "no-permission" };
 	if (status === 404 || status === 410) return { failed: "not-found" };
