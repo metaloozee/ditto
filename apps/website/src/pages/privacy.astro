@@ -1,0 +1,98 @@
+---
+import "../system.css";
+import Bot from "../components/Bot.astro";
+import Feedback from "../components/Feedback.astro";
+import Scrollbar from "../components/Scrollbar.astro";
+
+const email = "ditto@ayn.wtf";
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#19191a" />
+		<title>Privacy at Ditto</title>
+		<meta name="description" content="What Ditto keeps, who else handles it and how to remove it." />
+	</head>
+	<body>
+		<header>
+			<a class="brand" href="/" aria-label="Ditto, home"><Bot look="Cobalt" scale="mark" /><span class="label">Ditto</span></a>
+		</header>
+		<main>
+			<div class="intro">
+				<h1 class="display">Privacy at Ditto</h1>
+				<p class="lead soft">Ditto is an experimental product run by Ayan Parkar. Contact: <a href={`mailto:${email}`}>{email}</a></p>
+			</div>
+			<section>
+				<h2 class="heading">What we keep</h2>
+				<p>Your name, email address and sign-in details, including the IP address and browser of each session. Your conversations, your bots’ memory, and the files they make.</p>
+			</section>
+			<section>
+				<h2 class="heading">Apps you connect</h2>
+				<p>Bots can use an app only after you connect it and switch it on for them. They ask before changing anything, unless you set a rule that allows it.</p>
+			</section>
+			<section>
+				<h2 class="heading">Google data</h2>
+				<p>With your permission, bots read your Gmail and send email for you, and use your Calendar and Search Console. We use this only to do what you ask. We don’t sell it, use it for ads, or use it to train AI models.</p>
+				<p>Ditto’s use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+			</section>
+			<section>
+				<h2 class="heading">Who else handles it</h2>
+				<p>Cloudflare hosts Ditto. Composio holds the access to your apps and may keep copies of what bots read. The AI provider you choose receives what your bots work on. Resend delivers our emails.</p>
+			</section>
+			<section>
+				<h2 class="heading">Removing it</h2>
+				<p>Disconnect an app in Ditto at any time, or remove its access in your <a href="https://myaccount.google.com/connections">Google Account</a>. To delete your account and its data, <a href={`mailto:${email}`}>email us</a>.</p>
+			</section>
+		</main>
+		<Feedback />
+		<Scrollbar />
+	</body>
+</html>
+
+<style>
+	header {
+		display: flex;
+		align-items: center;
+		width: min(1440px, 100% - var(--s3) * 2);
+		height: calc(54px + var(--s2) * 2);
+		margin-inline: auto;
+	}
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		margin-left: -3px;
+		color: var(--foreground);
+		text-decoration: none;
+	}
+	.brand :global(.bot) {
+		position: relative;
+		top: -2px;
+	}
+	@media (hover: hover) {
+		.brand:hover :global(.bot) {
+			--mood: 1 !important;
+		}
+	}
+	main {
+		display: grid;
+		gap: var(--s4);
+		width: min(62ch, 100% - 48px);
+		margin-inline: auto;
+		padding-block: var(--s4) var(--s5);
+	}
+	.intro {
+		display: grid;
+		gap: var(--s2);
+	}
+	section {
+		display: grid;
+		gap: var(--s1);
+	}
+	section p + p {
+		margin-top: var(--s1);
+	}
+</style>

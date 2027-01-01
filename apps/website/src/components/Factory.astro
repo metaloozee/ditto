@@ -63,6 +63,7 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	<div class="ground">
 		<svg class="glow" viewBox="0 0 88 12" aria-hidden="true"><path d="M12 0h64v3h4v3h4v3h4v3H0V9h4V6h4V3h4z"></path></svg>
 		<p class="small soft">See how Ditto is made.</p>
+		<a class="small soft privacy" href="/privacy">Privacy</a>
 		<a class="button secondary object" href="https://github.com/metaloozee/ditto"><svg viewBox="0 0 16 16" aria-hidden="true"><path d={mark}></path></svg>GitHub</a>
 	</div>
 	<MotionButton controls="factory" corner />
@@ -454,6 +455,10 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	.ground > :not(svg) {
 		position: relative;
 	}
+	.privacy {
+		margin-left: auto;
+		padding-block: 6px;
+	}
 	.ground .button {
 		gap: 8px;
 		min-height: 30px;
@@ -543,10 +548,14 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		}
 		.ground {
 			display: grid;
+			grid-template-columns: auto auto;
 			justify-content: center;
 			justify-items: center;
-			gap: 9px;
+			gap: 9px var(--s3);
 			padding-block: var(--s2);
+			& p {
+				grid-column: 1 / -1;
+			}
 			& .button {
 				margin: var(--px);
 			}

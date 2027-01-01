@@ -286,3 +286,10 @@ Logos are 16×16 pixel versions of the real ones, in `src/apps.json`. They keep 
 - `src/district.ts` plans and draws all this on two canvases: one that stands still, one for what moves. The second one stops while the section is out of sight or paused.
 - The door links to the same place as Sign Up, but only for the pointer. The whole building is hidden from screen readers.
 - The last line, on the ground, invites the reader to see how Ditto is made. The receipt already gives the license, so it is not repeated here. Beside it stands a badge: the GitHub mark in one color, which comes from `src/apps.json`.
+- **Privacy** stands beside the badge, in `.small` type. It is a link, not a badge, because it stays on this site. On a narrow screen the two share the row under the last line.
+
+## Privacy
+
+`/privacy` is a page to read, apart from the deck: the header's face and wordmark, then one 62ch column straight on the page. The title is `.display`, each topic is a `.heading` with body text, and topics are `--s4` apart. It has no Sign Up, art or motion.
+
+- **Every line is true of the product.** Change the page when Ditto keeps something new, or when another company starts to handle it. Google reads it before people may connect Gmail.
